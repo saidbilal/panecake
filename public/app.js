@@ -312,6 +312,13 @@ function closeTab(tab) {
   } else renderGrid();
 }
 
+// Closes every tab except `keep`. With no `keep`, one empty tab is left.
+function closeTabs(keep = newTab()) {
+  tabs = [keep];
+  if (keep === curTab) renderGrid();
+  else showTab(keep);
+}
+
 // Where a chat or terminal that is not open in any tab goes: its own new tab,
 // or the tab on screen when that one is still empty.
 function freshPane() {
@@ -365,7 +372,12 @@ function tabEl(tab) {
     e.preventDefault();
     showMenu(e.clientX, e.clientY, [
       { label: 'New tab', fn: () => showTab(addTab()) },
-      ...(tabs.length > 1 ? [{ label: 'Close tab', fn: () => closeTab(tab) }] : []),
+      ...(tabs.length > 1 ? [
+        '-',
+        { label: 'Close tab', fn: () => closeTab(tab) },
+        { label: 'Close other tabs', fn: () => closeTabs(tab) },
+        { label: 'Close all tabs', fn: () => closeTabs() },
+      ] : []),
     ]);
   };
   tab.el = n;

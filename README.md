@@ -45,7 +45,7 @@ settings. When Claude Code updates, Panecake gets the update for free.
   item exactly. Drop a tab on the middle of another tab to merge their grids.
   Clicking a chat in the sidebar goes to the tab that shows it, or
   opens it in a new tab. Closing a tab leaves its chats running; stopping a chat
-  closes its tab.
+  closes its tab. Right-click a tab to close it, the other tabs, or all of them.
 - **Terminals (⌘J).** A shell in the active chat's folder. Running programs get a
   green dot in the sidebar.
 - **⌘-click.** Paths and links in any terminal: folders and files show in Finder
