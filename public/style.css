@@ -254,6 +254,13 @@ body.multi .termhost { padding: 6px 2px 2px 10px; }
 ::highlight(panecake-find) { background-color: rgba(224, 176, 80, .32); }
 ::highlight(panecake-find-active) { background-color: var(--accent); color: var(--on-text); }
 .status { width: 14px; height: 18px; display: flex; align-items: center; justify-content: center; flex: none; }
+/* xterm keeps a dashed line under terminal hyperlinks, makes it solid on hover and shows
+   a hand. Links show only while Cmd is held, with the overlay line, so those are off. */
+.termhost .xterm-underline-5 { text-decoration: none !important; }
+.termhost .xterm-overline.xterm-underline-5 { text-decoration: overline !important; }
+.termhost .xterm.xterm-cursor-pointer { cursor: text; }
+.termhost .xterm.enable-mouse-events.xterm-cursor-pointer { cursor: default; }
+.termhost .xterm .xterm-cursor-pointer { cursor: inherit; }
 .link-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .link-overlay div { position: absolute; border-bottom: 1.5px solid var(--blue); }
 .link-hover .xterm, .link-hover .xterm * { cursor: pointer !important; }

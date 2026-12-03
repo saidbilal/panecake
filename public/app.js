@@ -125,8 +125,14 @@ function createTerm(termId, info) {
     drawBoldTextInBrightColors: false,
     minimumContrastRatio: 1,
     theme: TERM_THEMES[activeTheme()],
-    // Links written with terminal hyperlink codes follow the same Cmd+click rule.
-    linkHandler: { activate: (e, uri) => { if (e.metaKey) openUri(uri, t); }, allowNonHttpProtocols: true },
+    // Links written with terminal hyperlink codes follow the same Cmd+click rule. xterm
+    // says which one the pointer is on, and the line under it is drawn here (see style.css).
+    linkHandler: {
+      activate: (e, uri) => { if (e.metaKey) openUri(uri, t); },
+      hover: (e, uri, range) => setOscLink(t, { uri, range }),
+      leave: () => setOscLink(t, null),
+      allowNonHttpProtocols: true,
+    },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -759,6 +765,9 @@ async function resumeBackgroundChats(ids) {
 let metaHeld = false;
 let pointer = null;
 const PATH_CHAR = /^[\p{L}\p{N}\p{M}_\-./~@+%=#:&?*$!\\]$/u;
+// Brackets count as part of a path too: src/routes/(app)/[id]/+page.svelte.
+const BRACKET = /^[()[\]]$/;
+const CLOSES = { ')': '(', ']': '[' };
 
 function cellUnder(t, x, y) {
   const screen = t.term.element?.querySelector('.xterm-screen');
@@ -801,7 +810,7 @@ function runAround(cells, i) {
 }
 function isPathCell(cells, i) {
   const ch = cells[i].ch;
-  if (PATH_CHAR.test(ch)) return true;
+  if (PATH_CHAR.test(ch) || BRACKET.test(ch)) return true;
   // An escaped space, as in my\ folder.
   return ch === ' ' && cells[i - 1]?.ch === '\\';
 }
@@ -814,6 +823,60 @@ function candidate(cells, a, b) {
   const text = cells.slice(a, b + 1).map((c) => c.ch).join('').replace(/\\ /g, ' ');
   if (text.length < 2 && text !== '~' && text !== '.') return null;
   return { text, cells: cells.slice(a, b + 1) };
+}
+
+// A bracket may belong to the path or only sit around it, as in "(see docs/a.md)" or
+// a Markdown link. So the stretch is tried whole first, then cut at brackets that have
+// no partner, then as the inside of each pair around the pointer, and last as the
+// bracket-free run under the pointer.
+function bracketForms(c, at) {
+  const cells = c.cells;
+  const k = cells.indexOf(at);
+  if (k < 0 || !cells.some((x) => BRACKET.test(x.ch))) return [c];
+  const partner = new Map();
+  const open = [];
+  const stray = [];
+  cells.forEach((x, n) => {
+    if (x.ch === '(' || x.ch === '[') open.push(n);
+    else if (CLOSES[x.ch]) {
+      const o = open.length - 1;
+      if (o >= 0 && cells[open[o]].ch === CLOSES[x.ch]) partner.set(open.pop(), n);
+      else stray.push(n);
+    }
+  });
+  stray.push(...open);
+  let lo = 0;
+  let hi = cells.length - 1;
+  for (const n of stray) {
+    if (n < k) lo = Math.max(lo, n + 1);
+    else if (n > k) hi = Math.min(hi, n - 1);
+  }
+  const forms = [c];
+  const add = (a, b) => {
+    const f = a <= k && k <= b && candidate(cells, a, b);
+    if (f && !forms.some((x) => x.text === f.text)) forms.push(f);
+  };
+  add(lo, hi);
+  for (const [o, e] of [...partner].sort((p, q) => p[0] - q[0])) {
+    if (o >= lo && e <= hi && o < k && k < e) add(o + 1, e - 1);
+  }
+  if (!BRACKET.test(at.ch)) {
+    let a = k;
+    let b = k;
+    while (a > 0 && !BRACKET.test(cells[a - 1].ch)) a--;
+    while (b < cells.length - 1 && !BRACKET.test(cells[b + 1].ch)) b++;
+    add(a, b);
+  }
+  return forms;
+}
+
+function bracketsPair(text) {
+  const open = [];
+  for (const ch of text) {
+    if (ch === '(' || ch === '[') open.push(ch);
+    else if (CLOSES[ch] && open.pop() !== CLOSES[ch]) return false;
+  }
+  return !open.length;
 }
 
 function tokenAt(t, x, y) {
@@ -838,11 +901,23 @@ function tokenAt(t, x, y) {
   const run = runAround(cells, i);
   if (!run) return list.length ? { list, key: list[0].text } : null;
   const whole = candidate(cells, run[0], run[1]);
+  const done = () => {
+    // Everything as written comes first, so a path that carries on across a line break
+    // wins over a shorter one cut at a bracket. The server looks at no more than 16.
+    const forms = [...list];
+    for (const c of list) {
+      for (const f of bracketForms(c, cells[i])) if (!forms.some((x) => x.text === f.text)) forms.push(f);
+    }
+    forms.length = Math.min(forms.length, 16);
+    return forms.length ? { list: forms, key: forms.map((c) => c.text).join('\n') } : null;
+  };
   if (whole) {
-    const web = /^https?:\/\/\S+/.test(whole.text);
-    if (web) return { web: whole.text, list: [whole], key: whole.text };
+    // "(https://example.com)" is a link in brackets, and the brackets are not part of it.
+    const urls = bracketForms(whole, cells[i]).filter((f) => /^https?:\/\/\S+/.test(f.text));
+    const web = urls.find((f) => bracketsPair(f.text)) || urls[0];
+    if (web) return { web: web.text, list: [web], key: web.text };
     list.push(whole);
-    if (whole.text.startsWith('file://')) return { list, key: whole.text };
+    if (/^[([]*file:\/\//.test(whole.text)) return done();
     // The TUI breaks long lines itself, so a path may carry on across a real line break.
     const cols = t.term.cols;
     const last = whole.cells[whole.cells.length - 1];
@@ -868,7 +943,29 @@ function tokenAt(t, x, y) {
     const eq = whole.text.lastIndexOf('=');
     if (eq > 0) list.push({ text: whole.text.slice(eq + 1), cells: whole.cells.slice(eq + 1) });
   }
-  return list.length ? { list, key: list.map((c) => c.text).join('\n') } : null;
+  return done();
+}
+
+// The terminal hyperlink under the pointer, with its cells. xterm counts its range from 1.
+function setOscLink(t, link) {
+  t.oscLink = link;
+  if (!metaHeld || pointer?.t !== t) return;
+  t.hoverKey = undefined;
+  updateLinkHover(t);
+}
+function oscUnder(t, x, y) {
+  const cell = t.oscLink && cellUnder(t, x, y);
+  if (!cell) return null;
+  const { start, end } = t.oscLink.range;
+  const row = t.term.buffer.active.viewportY + cell.row + 1;
+  const col = cell.col + 1;
+  if (row < start.y || row > end.y || (row === start.y && col < start.x) || (row === end.y && col > end.x)) return null;
+  const cells = [];
+  for (let r = start.y; r <= end.y; r++) {
+    const last = r === end.y ? end.x : t.term.cols;
+    for (let c = r === start.y ? start.x : 1; c <= last; c++) cells.push({ x: c - 1, y: r - 1 });
+  }
+  return { uri: t.oscLink.uri, cells };
 }
 
 async function resolveToken(t, tok) {
@@ -892,16 +989,26 @@ function clearLinkHover(t) {
   t.host.classList.remove('link-hover');
 }
 
+// The text under the pointer when it names something, or else the terminal hyperlink
+// there. The text goes first, so a web address that can be read is the one that opens.
+async function linkUnder(t, tok, osc) {
+  const res = tok && await resolveToken(t, tok);
+  if (res) return res;
+  const target = osc && await resolveUri(t, osc.uri);
+  return target ? { ...target, cells: osc.cells } : null;
+}
+
 async function updateLinkHover(t) {
   if (!pointer || pointer.t !== t) return;
   const tok = tokenAt(t, pointer.x, pointer.y);
-  const key = tok ? tok.key : null;
+  const osc = oscUnder(t, pointer.x, pointer.y);
+  const key = tok || osc ? `${tok ? tok.key : ''}\n\n${osc ? `${osc.uri} ${osc.cells[0].x},${osc.cells[0].y}` : ''}` : null;
   if (key === t.hoverKey) return;
   clearLinkHover(t);
   t.hoverKey = key;
-  if (!tok) return;
+  if (key === null) return;
   const seq = t.hoverSeq;
-  const res = await resolveToken(t, tok);
+  const res = await linkUnder(t, tok, osc);
   if (seq !== t.hoverSeq || !metaHeld || !res) return;
   drawLinkUnderline(t, res.cells);
 }
@@ -947,14 +1054,15 @@ function setupLinks(t) {
   t.box.addEventListener('mousedown', (e) => {
     if (!e.metaKey || e.button !== 0) return;
     const tok = tokenAt(t, e.clientX, e.clientY);
-    if (!tok) return; // terminal hyperlinks and everything else carry on as normal
+    const osc = oscUnder(t, e.clientX, e.clientY);
+    if (!tok && !osc) return; // everything else carries on as normal
     // A plain word only counts once hover has confirmed it names something real.
-    const bare = !tok.web && tok.list.every((c) => !/[./~]/.test(c.text));
-    if (bare && !t.linkOverlay.children.length) return;
+    const bare = tok && !tok.web && tok.list.every((c) => !/[./~]/.test(c.text));
+    if (!osc && bare && !t.linkOverlay.children.length) return;
     e.preventDefault();
     e.stopPropagation();
     t.swallowUp = true;
-    activateToken(t, tok);
+    activateToken(t, tok, osc);
   }, true);
   t.box.addEventListener('mouseup', (e) => {
     if (t.swallowUp) { t.swallowUp = false; e.stopPropagation(); }
@@ -983,8 +1091,8 @@ window.addEventListener('blur', () => {
   if (pointer) clearLinkHover(pointer.t);
 });
 
-async function activateToken(t, tok) {
-  const res = await resolveToken(t, tok);
+async function activateToken(t, tok, osc) {
+  const res = await linkUnder(t, tok, osc);
   if (res) openTarget(res, paneShowingTerm(t.termId));
 }
 function openTarget(res, fromPane) {
@@ -992,11 +1100,14 @@ function openTarget(res, fromPane) {
   else if (res.kind === 'md') openMd(res.path, fromPane);
   else api('reveal', { path: res.path });
 }
+async function resolveUri(t, uri) {
+  if (/^https?:/i.test(uri)) return { web: uri };
+  if (!/^file:/i.test(uri)) return null;
+  return (await api('resolve-path', { termId: t.termId, candidates: [uri] })).match;
+}
 async function openUri(uri, t) {
-  if (/^https?:/i.test(uri)) return api('open-url', { url: uri });
-  if (!/^file:/i.test(uri)) return;
-  const { match } = await api('resolve-path', { termId: t.termId, candidates: [uri] });
-  if (match) openTarget(match, paneShowingTerm(t.termId));
+  const res = await resolveUri(t, uri);
+  if (res) openTarget(res, paneShowingTerm(t.termId));
 }
 
 // ---------- Markdown preview ----------

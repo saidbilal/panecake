@@ -791,7 +791,9 @@ async function resolvePath(t, candidates) {
     let raw = String(candidates[index] || '');
     if (!raw || raw.length > 1024) continue;
     if (raw.startsWith('file://')) { try { raw = decodeURIComponent(new URL(raw).pathname); } catch { continue; } }
-    for (const form of new Set([raw, raw.replace(/:\d+(:\d+)?$/, '')])) {
+    // A reference may end in a place in the file: app.js:12, app.js:12:5, app.js:12-40,
+    // app.js#L12, guide.md#setup. The name as written is tried first.
+    for (const form of new Set([raw, raw.replace(/(:\d+([:,-]\d+)*|#[^/]*)$/, '')])) {
       const expanded = form === '~' ? HOME : form.startsWith('~/') ? path.join(HOME, form.slice(2)) : form;
       const tries = path.isAbsolute(expanded) ? [expanded] : bases.map((b) => path.resolve(b, expanded));
       for (const p of new Set(tries)) {
@@ -922,7 +924,7 @@ async function api(req, res, url) {
     }
     case 'resolve-path': {
       const t = terms.get(body.termId);
-      const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 6) : [];
+      const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 16) : [];
       return send(res, 200, { match: await resolvePath(t, candidates) });
     }
     case 'md': {
