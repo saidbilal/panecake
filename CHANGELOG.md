@@ -4,6 +4,12 @@ What changed in each Panecake release, newest first. After an update the app sho
 the section for the new version in its What's New popup, so each one is written
 for people using the app.
 
+## 0.5.0
+
+- **Close other tabs.** Right-click a tab and choose Close other tabs or Close all tabs. Nothing running in them is stopped.
+- **More file paths open with Cmd+click.** Paths that end in a line range (`app.js:12-40`) or an anchor (`app.js#L12`), and paths with brackets in a folder name (`src/routes/(app)/[id]/+page.svelte`), are now recognized.
+- **Links are underlined only while you hold Cmd.** Web links in a chat used to have a dashed underline at all times and got a second line on Cmd+hover. They now look like the text around them until you hold Cmd over one.
+
 ## 0.4.0
 
 - **Pin projects.** Right-click a project and choose Pin project. It stays in the Pinned area, below the chats you pinned on their own. A chat pinned on its own stays at the top, separate from its project.
