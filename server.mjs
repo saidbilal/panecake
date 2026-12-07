@@ -589,13 +589,15 @@ const termList = () => [...terms.values()].map((t) => ({
 // Claude Code draws with its own palette, so a chat started while Panecake is
 // light or dark gets the matching Claude Code theme for that run only, through
 // --settings; the user's settings file is not touched. A theme the user picked
-// in the same family, such as light-daltonized, is kept.
+// in the same family, such as light-daltonized, is kept. Dim needs dark-ansi,
+// the only dark theme whose text color comes from the terminal's palette.
 function claudeTheme() {
   try { return String(JSON.parse(fs.readFileSync(path.join(HOME, '.claude/settings.json'), 'utf8')).theme || ''); } catch { return ''; }
 }
 function themeArgs(appTheme) {
-  if (appTheme !== 'light' && appTheme !== 'dark') return [];
   const mine = claudeTheme();
+  if (appTheme === 'dim') return mine === 'dark-ansi' ? [] : ['--settings', JSON.stringify({ theme: 'dark-ansi' })];
+  if (appTheme !== 'light' && appTheme !== 'dark') return [];
   const isLight = mine.startsWith('light');
   if (appTheme === 'light' ? isLight : mine && !isLight) return [];
   return ['--settings', JSON.stringify({ theme: appTheme })];

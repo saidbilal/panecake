@@ -31,12 +31,22 @@ const FONTS = {
 };
 // Terminal palettes for each app theme. Claude Code adds colors of its own, so
 // the server starts chats with the matching Claude Code theme (see themeArgs).
+// Dim is a lower-contrast dark: Claude Code's dark theme draws text in pure
+// white whatever the palette says, so Dim chats use its ANSI-only theme, where
+// text is brightWhite, the user's message box is brightBlack, the Claude
+// orange is brightRed and selections are blue.
 const TERM_THEMES = {
   dark: {
     background: '#1a1a1a', foreground: '#e2e2e0', cursor: '#e2e2e0', cursorAccent: '#1a1a1a',
     selectionBackground: '#4a5a78', selectionInactiveBackground: '#3a4252',
     black: '#2a2a2a', red: '#e5766e', green: '#8fc27e', yellow: '#dcb56a', blue: '#7aa7e8', magenta: '#c69ae0', cyan: '#6fc0c4', white: '#d6d6d2',
     brightBlack: '#6f6f6b', brightRed: '#f28b82', brightGreen: '#a8d695', brightYellow: '#ecc987', brightBlue: '#97bdf2', brightMagenta: '#d7b3ec', brightCyan: '#8bd4d7', brightWhite: '#f4f4f0',
+  },
+  dim: {
+    background: '#1f1f1f', foreground: '#d6d6d2', cursor: '#d6d6d2', cursorAccent: '#1f1f1f',
+    selectionBackground: '#3a4660', selectionInactiveBackground: '#33394a',
+    black: '#282828', red: '#c96f68', green: '#7fa874', yellow: '#c4a265', blue: '#5f87c2', magenta: '#b08cc4', cyan: '#66a6a9', white: '#a9a9a4',
+    brightBlack: '#4a4a47', brightRed: '#d98670', brightGreen: '#94bb86', brightYellow: '#d4b679', brightBlue: '#86a9db', brightMagenta: '#c4a2d6', brightCyan: '#7fbcbe', brightWhite: '#d6d6d2',
   },
   light: {
     background: '#faf9f6', foreground: '#1f1f1d', cursor: '#1f1f1d', cursorAccent: '#faf9f6',
@@ -57,7 +67,9 @@ const FIND_DECORS = {
 };
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 // 'system' follows macOS; anything else is taken as chosen.
+// activeTheme is the family (light or dark, so Dim counts as dark); palette is the exact one.
 const activeTheme = () => (prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : prefs.theme === 'light' ? 'light' : 'dark');
+const palette = () => (prefs.theme === 'dim' ? 'dim' : activeTheme());
 let prefs = { ...PREF_DEFAULTS };
 let prefTimer;
 function savePrefs(patch) {
@@ -124,7 +136,7 @@ function createTerm(termId, info) {
     rightClickSelectsWord: false,
     drawBoldTextInBrightColors: false,
     minimumContrastRatio: 1,
-    theme: TERM_THEMES[activeTheme()],
+    theme: TERM_THEMES[palette()],
     // Links written with terminal hyperlink codes follow the same Cmd+click rule. xterm
     // says which one the pointer is on, and the line under it is drawn here (see style.css).
     linkHandler: {
@@ -750,7 +762,7 @@ async function resumeBackgroundChats(ids) {
     if (running >= max) break;
     const row = findRow(id);
     if (!row || row.pending || liveTermFor(id) || external[id]) continue;
-    const r = await api('open', { sessionId: id, theme: activeTheme(), ...termSize() });
+    const r = await api('open', { sessionId: id, theme: palette(), ...termSize() });
     if (!r.termId) continue;
     if (!terms.has(r.termId)) createTerm(r.termId, { ...r, status: 'starting' });
     running++;
@@ -2293,7 +2305,7 @@ async function openSession(id, opts = {}) {
     focusPane(pane, opts);
     return;
   }
-  const r = await api('open', { sessionId: id, theme: activeTheme(), ...termSize(pane), fork: opts.fork, force: opts.force, mkdir: opts.mkdir });
+  const r = await api('open', { sessionId: id, theme: palette(), ...termSize(pane), fork: opts.fork, force: opts.force, mkdir: opts.mkdir });
   const target = isAttached(pane) ? pane : activePane;
   if (r.error) return setNotice(target, 'Could not open this chat', r.error, [['OK', () => dismissNotice(target)]]);
   if (r.missingCwd) {
@@ -2320,7 +2332,7 @@ async function openSession(id, opts = {}) {
 async function newChat(cwd) {
   closeMenus();
   const pane = freshPane();
-  const r = await api('open', { cwd, theme: activeTheme(), ...termSize(pane) });
+  const r = await api('open', { cwd, theme: palette(), ...termSize(pane) });
   const target = isAttached(pane) ? pane : activePane;
   if (r.error) return setNotice(target, 'Could not start a chat', r.error, [['OK', () => dismissNotice(target)]]);
   const created = terms.get(r.termId) || createTerm(r.termId, { ...r, cwd, status: 'starting' });
@@ -2389,10 +2401,10 @@ function toggleSidebar() {
   applyChrome();
 }
 function applyTheme() {
-  const theme = activeTheme();
+  const theme = palette();
   document.documentElement.dataset.theme = theme;
   for (const t of terms.values()) t.term.options.theme = TERM_THEMES[theme];
-  native('theme:' + theme); // window background and title bar controls
+  native('theme:' + activeTheme()); // window background and title bar controls
 }
 systemDark.addEventListener('change', () => { if (prefs.theme === 'system') applyTheme(); });
 function applyChrome() {
@@ -2536,14 +2548,14 @@ function settingsPopover() {
   };
   const themeField = el('label', 'field', 'Appearance');
   const themeSel = el('select');
-  for (const [k, label] of [['system', 'Match macOS'], ['dark', 'Dark'], ['light', 'Light']]) {
+  for (const [k, label] of [['system', 'Match macOS'], ['dark', 'Dark'], ['dim', 'Dim (lower contrast)'], ['light', 'Light']]) {
     const o = el('option', '', label); o.value = k; themeSel.append(o);
   }
   themeSel.value = prefs.theme;
   themeSel.onchange = () => { savePrefs({ theme: themeSel.value }); applyTheme(); };
   themeField.append(themeSel);
   pop.append(themeField);
-  pop.append(el('div', 'hint', 'Chats use the matching Claude Code theme. Chats already running switch when reopened.'));
+  pop.append(el('div', 'hint', 'Chats use the matching Claude Code theme (Dim uses its ANSI colors theme). Chats already running switch when reopened.'));
   num('Interface text size', 'uiFontSize', 11, 17, 0.5, applyChrome);
   pop.append(el('div', 'hint', 'Sidebar, tabs, menus and Markdown previews.'));
   const f = el('label', 'field', 'Terminal font');

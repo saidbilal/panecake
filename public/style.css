@@ -1,4 +1,4 @@
-/* Dark is the default; app.js sets data-theme="light" for the light palette. */
+/* Dark is the default; app.js sets data-theme="light" or "dim" for the other palettes. */
 :root {
   color-scheme: dark;
   --bg: #1a1a1a;
@@ -44,6 +44,33 @@
   --side-w: 300px;
   --ui-scale: 1; /* interface text size / 13.5px, set from Settings */
   --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+:root[data-theme="dim"] {
+  /* Dark with less contrast: lighter background, greyer text. Unlisted tokens are Dark's. */
+  --bg: #1f1f1f;
+  --side: #232323;
+  --line: #303030;
+  --hover: #2c2c2c;
+  --active: #363636;
+  --text: #d6d6d2;
+  --text-2: #b2b2ae;
+  --muted: #878783;
+  --accent: #d08465;
+  --on-text: #1f1f1f;
+  --text-hover: #e4e4e0;
+  --surface: #2b2b2b;
+  --surface-line: #3c3c3c;
+  --surface-hover: #383838;
+  --field: #232323;
+  --code: #2b2b2b;
+  --pre: #262626;
+  --th: #282828;
+  --btn: #2e2e2e;
+  --btn-hover: #373737;
+  --chip: #303030;
+  --chip-active: #424242;
+  --ghost: #363636;
+  --label-bg: rgba(31,31,31,.85);
 }
 :root[data-theme="light"] {
   color-scheme: light;
