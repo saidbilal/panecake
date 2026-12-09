@@ -7,12 +7,24 @@ NODE="$(command -v node)"
 APP="$HOME/Applications/Panecake.app"
 BUILD="$ROOT/build"
 
-# macOS ties privacy permissions to the app's signature. This app is signed
-# ad hoc, so every rebuild looks like a new app and macOS asks for its
-# permissions again. Skip the rebuild when nothing that goes into the app
-# changed: most updates touch only server.mjs and public/, which the app reads
-# from this folder at launch. Pass --force to rebuild anyway.
-STAMP="$( { cat "$ROOT/mac/main.swift" "$ROOT/mac/icon.png" "$ROOT/mac/build.sh"; printf '%s\n%s' "$NODE" "$ROOT"; } | shasum -a 256 | cut -d' ' -f1)"
+# macOS ties privacy permissions (microphone, screen recording, controlling
+# Terminal) to the app's signature. Signed ad hoc, the app is identified by a
+# hash of its contents, so every rebuild looks like a new app and macOS asks
+# for its permissions again. Signed with a certificate, it is identified by
+# its bundle ID and that certificate, and the permissions survive rebuilds.
+# So use a code signing certificate when the keychain has one, and fall back
+# to ad hoc. PANECAKE_SIGN_IDENTITY picks one by name or hash; "-" forces
+# ad hoc.
+IDENTITY="${PANECAKE_SIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ]; then
+  IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '$2 ~ /^[0-9A-F]{40}$/ { print $2; exit }' || true)"
+fi
+IDENTITY="${IDENTITY:--}"
+
+# Skip the rebuild when nothing that goes into the app changed: most updates
+# touch only server.mjs and public/, which the app reads from this folder at
+# launch. Pass --force to rebuild anyway.
+STAMP="$( { cat "$ROOT/mac/main.swift" "$ROOT/mac/icon.png" "$ROOT/mac/build.sh"; printf '%s\n%s\n%s' "$NODE" "$ROOT" "$IDENTITY"; } | shasum -a 256 | cut -d' ' -f1)"
 if [ "${1:-}" != "--force" ] && [ "$(cat "$APP/Contents/Resources/build-stamp" 2>/dev/null)" = "$STAMP" ]; then
   echo "Panecake.app is already up to date; no rebuild needed."
   exit 0
@@ -46,9 +58,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppleEventsUsageDescription</key><string>Opens a chat in Terminal when you ask it to.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Lets Claude Code hear you when you use voice mode in a chat.</string>
   <key>PanecakeNode</key><string>$NODE</string>
   <key>PanecakeRoot</key><string>$ROOT</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1
-echo "Built $APP"
+# --timestamp=none: signing asks no outside timestamp server.
+if [ "$IDENTITY" != "-" ] && codesign --force --timestamp=none --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+  echo "Built $APP (signed with a certificate; permissions survive rebuilds)"
+else
+  if [ "$IDENTITY" != "-" ]; then
+    echo "Signing with the certificate failed; signing ad hoc instead." >&2
+    # Record the ad hoc result so the next run tries the certificate again.
+    echo "adhoc-fallback" > "$APP/Contents/Resources/build-stamp"
+  fi
+  codesign --force --sign - "$APP" >/dev/null 2>&1
+  echo "Built $APP (signed ad hoc; macOS asks for permissions again after each rebuild)"
+fi
