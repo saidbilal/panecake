@@ -20,7 +20,7 @@ const native = (msg) => { try { window.webkit?.messageHandlers?.panecake?.postMe
 
 const PREF_DEFAULTS = {
   theme: 'dark', uiFontSize: 13.5, fontSize: 13.5, lineHeight: 1.3, fontFamily: 'system', optionMeta: false, showAutomated: false, showHidden: false, sortBy: 'created',
-  harness: 'claude', maxLive: 10, updateCheck: true, skipUpdate: null, sidebarWidth: 300, sidebarHidden: false, collapsed: {}, expanded: {}, folds: {}, lastSession: null, layout: null, lastCwd: null,
+  harness: 'claude', maxLive: 10, sounds: true, updateCheck: true, skipUpdate: null, sidebarWidth: 300, sidebarHidden: false, collapsed: {}, expanded: {}, folds: {}, lastSession: null, layout: null, lastCwd: null,
 };
 const FONTS = {
   system: 'ui-monospace, "SF Mono", Menlo, monospace',
@@ -2667,6 +2667,7 @@ function settingsPopover() {
   check('Show hidden and archived', 'showHidden', null, refreshSessions);
   num('Max open processes', 'maxLive', 2, 40, 1);
   pop.append(el('div', 'hint', 'Idle chats past this limit close their process and resume when clicked.'));
+  check('Sound when a turn ends', 'sounds', (data.harnesses || []).length > 1 ? 'Claude, Codex and Freehand each sound different. A turn that failed or was interrupted has its own sound, and so does Claude waiting on you.' : 'A turn that failed or was interrupted has its own sound, and so does a chat waiting on you.');
   check('Check for updates', 'updateCheck', `Asks GitHub for the newest release at launch and twice a day. Nothing about you or your chats is sent. You have version ${appVersion}.`, () => { if (!prefs.updateCheck) showUpdate(null); });
   if (hasNotes) {
     const b = el('button', 'btn notes-btn', `What\u2019s new in ${appVersion}`);

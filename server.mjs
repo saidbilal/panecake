@@ -730,8 +730,11 @@ async function tickLive() {
       t.label = fg && fg.replace(/^-/, '') !== shellName ? path.basename(fg) : null;
       continue;
     }
+    const was = t.status;
     if (t.kind !== 'claude') {
       t.status = await chatWorking(t) ? 'busy' : 'idle';
+      // Still marked running means the turn's end was not recorded (see chatWorking).
+      if (was === 'busy' && t.status === 'idle' && !t.running) playSound(t.kind, t.stopped ? 'stopped' : 'ended');
       if (!t.tracking && now - (t.trackedAt || 0) >= (isChatId(t.sessionId) ? 3000 : 1000)) {
         t.tracking = true;
         trackChat(t).catch(() => {}).finally(() => { t.tracking = false; t.trackedAt = Date.now(); });
@@ -742,6 +745,8 @@ async function tickLive() {
     if (r) {
       t.status = r.status;
       if (r.sessionId !== t.sessionId) { t.sessionId = r.sessionId; moved = true; }
+      if (was === 'busy' && t.status === 'waiting') playSound('claude', 'question');
+      else if ((was === 'busy' || was === 'waiting') && t.status === 'idle') claudeTurnEnded(t.sessionId);
     }
   }
   if (moved) rememberLiveChats();
@@ -752,6 +757,42 @@ async function tickLive() {
   }
   if (moved) announceChanged();
 }
+
+// ---------- turn sounds ----------
+// A short sound when a chat's turn ends, with a family of sounds per harness. The server
+// plays it, not the page: WebKit slows a page whose window is hidden, which is when the
+// sound matters most. Only Claude Code reports that it is waiting on the user.
+const PLAYER = process.env.PANECAKE_PLAYER || '/usr/bin/afplay';
+function playSound(kind, how) {
+  if (state.prefs.sounds === false) return;
+  execFile(PLAYER, [path.join(ROOT, 'sounds', `${kind}-${how}.wav`)], { timeout: 5000 }, () => {});
+}
+// The registry says only that a turn is over. How it ended is the last message in the
+// transcript, which can be written a moment after the status changes.
+function claudeTurnEnded(id) {
+  setTimeout(async () => playSound('claude', await claudeStopped(id) ? 'stopped' : 'ended'), 300);
+}
+async function claudeStopped(id) {
+  const dir = index.get(id)?.dir;
+  if (!dir) return false;
+  const file = path.join(PROJECTS, dir, id + '.jsonl');
+  try {
+    const { size } = await fsp.stat(file);
+    const buf = Buffer.alloc(Math.min(TAIL, size));
+    const fh = await fsp.open(file, 'r');
+    try { await fh.read(buf, 0, buf.length, size - buf.length); } finally { await fh.close(); }
+    for (const line of buf.toString('utf8').split('\n').reverse()) {
+      let o;
+      try { o = JSON.parse(line); } catch { continue; }
+      if ((o.type !== 'user' && o.type !== 'assistant') || o.isSidechain || o.isMeta) continue;
+      if (o.isApiErrorMessage) return true;
+      const c = o.message?.content;
+      return o.type === 'user' && /^\[Request interrupted by user/.test((typeof c === 'string' ? c : c?.[0]?.text) || '');
+    }
+  } catch {}
+  return false;
+}
+
 function externalLive() {
   const mine = new Set([...terms.values()].map((t) => t.pid));
   const out = {};
@@ -949,7 +990,9 @@ async function chatWorking(t) {
       if (mtimeMs !== t.turnSeen || row.id !== t.turnOf) {
         t.turnSeen = mtimeMs;
         t.turnOf = row.id;
-        t.running = JSON.parse(await fsp.readFile(meta, 'utf8')).status === 'running';
+        const { status } = JSON.parse(await fsp.readFile(meta, 'utf8'));
+        t.running = status === 'running';
+        t.stopped = status !== 'idle'; // "interrupted" or "error"; a finished turn goes back to "idle"
         if (t.running) t.trackedAt = 0; // look at the lock on this tick, not seconds later
       }
       return !!t.running && !!t.locked;
@@ -963,6 +1006,7 @@ async function chatWorking(t) {
       const [started, ...ended] = TURN_MARKS.map((m) => buf.lastIndexOf(m));
       // With none of them in the part read, a turn is running if it began before that part.
       t.running = started > Math.max(...ended) || (started < 0 && Math.max(...ended) < 0 && size > len);
+      t.stopped = ended[1] > ended[0];
       t.turnSeen = size;
       t.turnOf = row.id;
     }

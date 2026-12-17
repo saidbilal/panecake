@@ -41,6 +41,9 @@ settings. When Claude Code updates, Panecake gets the update for free.
   above the projects; drag them into the order you want.
 - **Live status.** A spinner means a chat is working; an amber dot means it is
   waiting on you, for example at a permission prompt.
+- **Sounds.** A short sound plays when a chat's turn ends, different for Claude,
+  Codex and Freehand. A turn that failed or was interrupted sounds different, and
+  so does Claude waiting on you. Turn them off in Settings.
 - **Search (⌘K).** Searches titles and the text inside chats. Open any result to
   resume it where it left off.
 - **Grid.** Drag chats from the sidebar onto any edge of a pane to split it.
