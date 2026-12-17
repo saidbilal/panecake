@@ -722,15 +722,20 @@ function serializeLayout(n = curTab.root) {
   return t?.kind === 'shell' ? { t: t.termId } : { s: n.sessionId || null };
 }
 let layoutTimer;
+let layoutRestored = false; // until then the saved layout is still to be read, not replaced
 function saveLayout() {
+  if (!layoutRestored) return;
   clearTimeout(layoutTimer);
   layoutTimer = setTimeout(() => savePrefs({ tabs: { list: tabs.map((t) => serializeLayout(t.root)), active: tabs.indexOf(curTab) } }), 200);
 }
 
 // Rebuilds the saved tabs. Slots whose chat is gone or open elsewhere collapse,
 // and a tab left with nothing goes away. Only the front tab's chats start now.
+// Anything opened while the chats were still being indexed stays, in front.
 async function restoreLayout() {
-  const seen = new Set();
+  layoutRestored = true;
+  const mine = tabs.filter((t) => !isEmptyTab(t));
+  const seen = new Set(everyLeaf().flatMap((p) => (p.sessionId ? ['s:' + p.sessionId] : p.termId ? ['t:' + p.termId] : [])));
   const usable = (n) => {
     if (n.d || n.md) return true;
     const key = n.t ? 't:' + n.t : n.s ? 's:' + n.s : null;
@@ -757,11 +762,14 @@ async function restoreLayout() {
   const front = saved ? Math.max(0, Math.min(saved.active | 0, saved.list.length - 1)) : 0;
   const built = saved ? saved.list.map((tree, i) => ({ i, root: build(tree) })).filter((b) => b.root) : [];
   if (!built.length) { renderGrid(); return; }
-  tabs = built.map((b) => newTab(b.root));
-  const pick = built.findIndex((b) => b.i >= front);
-  curTab = tabs[pick < 0 ? tabs.length - 1 : pick];
-  activePane = leaves()[0];
-  for (const tab of tabs) {
+  const restored = built.map((b) => newTab(b.root));
+  tabs = [...restored, ...mine];
+  if (!mine.length) {
+    const pick = built.findIndex((b) => b.i >= front);
+    curTab = tabs[pick < 0 ? tabs.length - 1 : pick];
+    activePane = leaves()[0];
+  }
+  for (const tab of restored) {
     for (const leaf of leaves(tab.root)) {
       const w = leaf.want;
       delete leaf.want;
@@ -2884,7 +2892,14 @@ setInterval(renderList, 60000);
   await refreshSessions();
   connect();
   await connected;
+  // The saved layout and the chats to resume are ids, and an id means nothing until its
+  // chat is indexed. After an update that changes how transcripts are read, that takes
+  // some seconds, and restoring before it is done would drop every chat not yet read.
+  if (!data.ready) renderGrid();
+  while (!data.ready) {
+    await new Promise((r) => setTimeout(r, 500));
+    try { await refreshSessions(); } catch {}
+  }
   await restoreLayout();
   await resumeBackgroundChats(s.liveChats || []);
-  const wait = setInterval(() => { if (data.ready) clearInterval(wait); else refreshSessions(); }, 1000);
 })();
