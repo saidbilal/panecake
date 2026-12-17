@@ -783,12 +783,58 @@ function liveCwd(pid) {
   });
 }
 
+// The folders a chat has worked in, most recent first. Claude Code shortens paths to the
+// folder it is in, which commands in the chat can change, while the process itself stays
+// where it started, so only the transcript knows. Transcripts can pass 100 MB: one is read
+// when a path is not found otherwise, and after that only what was added to it.
+const CWD_KEY = Buffer.from('"cwd":"');
+const MAX_CHAT_FOLDERS = 20;
+const chatFolderReads = new Map(); // transcript -> { offset, folders, busy }
+async function readChatFolders(file, seen) {
+  const { size } = await fsp.stat(file);
+  if (size < seen.offset) { seen.offset = 0; seen.folders.clear(); }
+  if (size === seen.offset) return;
+  let rest = Buffer.alloc(0);
+  for await (const chunk of fs.createReadStream(file, { start: seen.offset, end: size - 1, highWaterMark: 1024 * 1024 })) {
+    const buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+    let keep = Math.max(0, buf.length - CWD_KEY.length + 1); // a key may be cut by the chunk's end
+    for (let at = buf.indexOf(CWD_KEY); at >= 0; at = buf.indexOf(CWD_KEY, at + 1)) {
+      const from = at + CWD_KEY.length;
+      let end = from;
+      while (end < buf.length && buf[end] !== 0x22) end += buf[end] === 0x5c ? 2 : 1;
+      if (end >= buf.length) { if (buf.length - at < 8192) keep = Math.min(keep, at); break; }
+      const folder = unescape(buf.toString('utf8', from, end));
+      if (!path.isAbsolute(folder)) continue;
+      seen.folders.delete(folder); // added again at the end, so the order is by last use
+      seen.folders.add(folder);
+    }
+    rest = buf.subarray(keep);
+    seen.offset += chunk.length;
+  }
+  seen.offset -= rest.length;
+}
+async function chatFolders(t) {
+  const row = t.kind === 'claude' && index.get(t.sessionId);
+  if (!row?.dir) return [];
+  const file = path.join(PROJECTS, row.dir, `${row.id}.jsonl`);
+  let seen = chatFolderReads.get(file);
+  if (!seen) chatFolderReads.set(file, seen = { offset: 0, folders: new Set(), busy: null });
+  seen.busy ||= readChatFolders(file, seen).catch(() => {}).finally(() => { seen.busy = null; });
+  await seen.busy;
+  // When the project was moved, the transcript still names folders under its old place.
+  const here = (f) => (row.cwd && row.cwd !== t.cwd && (f === row.cwd || f.startsWith(row.cwd + '/')) ? t.cwd + f.slice(row.cwd.length) : f);
+  return [...seen.folders].reverse().slice(0, MAX_CHAT_FOLDERS).map(here);
+}
+
 // Finds the first candidate text from the terminal that names a real file or folder.
+// A relative path is looked up from where the chat or shell is, then from the project,
+// and for a chat also from the other folders it has worked in.
 async function resolvePath(t, candidates) {
   if (!t) return null;
   const bases = [];
   if (t.kind === 'shell') { const c = await liveCwd(t.pid); if (c) bases.push(c); }
   bases.push(t.cwd, projectOf(t.cwd).path);
+  let others;
   for (let index = 0; index < candidates.length; index++) {
     let raw = String(candidates[index] || '');
     if (!raw || raw.length > 1024) continue;
@@ -797,13 +843,19 @@ async function resolvePath(t, candidates) {
     // app.js#L12, guide.md#setup. The name as written is tried first.
     for (const form of new Set([raw, raw.replace(/(:\d+([:,-]\d+)*|#[^/]*)$/, '')])) {
       const expanded = form === '~' ? HOME : form.startsWith('~/') ? path.join(HOME, form.slice(2)) : form;
-      const tries = path.isAbsolute(expanded) ? [expanded] : bases.map((b) => path.resolve(b, expanded));
-      for (const p of new Set(tries)) {
-        try {
-          const st = await fsp.stat(p);
-          return { index, path: p, kind: st.isDirectory() ? 'dir' : MD_EXT.test(p) ? 'md' : 'file' };
-        } catch {}
-      }
+      const absolute = path.isAbsolute(expanded);
+      const find = async (tries) => {
+        for (const p of new Set(tries)) {
+          try {
+            const st = await fsp.stat(p);
+            return { index, path: p, kind: st.isDirectory() ? 'dir' : MD_EXT.test(p) ? 'md' : 'file' };
+          } catch {}
+        }
+        return null;
+      };
+      let found = await find(absolute ? [expanded] : bases.map((b) => path.resolve(b, expanded)));
+      if (!found && !absolute) found = await find((others ||= await chatFolders(t)).map((b) => path.resolve(b, expanded)));
+      if (found) return found;
     }
   }
   return null;
