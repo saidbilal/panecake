@@ -4,6 +4,15 @@ What changed in each Panecake release, newest first. After an update the app sho
 the section for the new version in its What's New popup, so each one is written
 for people using the app.
 
+## 0.6.0
+
+- **Codex and Freehand chats.** If you have the `codex` or `freehand` command-line tool installed, buttons at the top of the sidebar switch between Claude, Codex and Freehand chats. Each runs in its own real CLI, and chats from different ones can sit side by side.
+- **Sounds when a turn ends.** A short sound plays when a chat finishes, different for Claude, Codex and Freehand. A turn that failed or was interrupted has its own sound, and so does Claude waiting on you. To turn them off, uncheck Sound when a turn ends in Settings.
+- **Dim theme.** A dark theme with lower contrast. Choose it under Appearance in Settings.
+- **Easier to read in Light.** Terminal text is darker on the light background, and chats that are already running adjust their text when you switch themes.
+- **More file paths open with Cmd+click.** Short paths are also found when a chat has moved to another folder while working.
+- **Voice mode.** macOS can now ask for microphone access, which Claude Code's voice mode needs. This update rebuilds the app, so macOS may ask again for permissions you gave Panecake before.
+
 ## 0.5.0
 
 - **Close other tabs.** Right-click a tab and choose Close other tabs or Close all tabs. Nothing running in them is stopped.
