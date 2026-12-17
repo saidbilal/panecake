@@ -51,10 +51,13 @@ const TERM_THEMES = {
   light: {
     background: '#faf9f6', foreground: '#1f1f1d', cursor: '#1f1f1d', cursorAccent: '#faf9f6',
     selectionBackground: '#c4d6f5', selectionInactiveBackground: '#dde4f0',
-    black: '#1f1f1d', red: '#c4453c', green: '#3c8a33', yellow: '#9a6c06', blue: '#2f6fd6', magenta: '#9446c2', cyan: '#18858a', white: '#8a8984',
-    brightBlack: '#6f6e69', brightRed: '#d65a50', brightGreen: '#4d9c43', brightYellow: '#b07f0c', brightBlue: '#4884e6', brightMagenta: '#a75ed2', brightCyan: '#23979c', brightWhite: '#a3a29c',
+    black: '#1f1f1d', red: '#b93a31', green: '#2b7424', yellow: '#855b00', blue: '#2a63c4', magenta: '#8a3fb8', cyan: '#0f7177', white: '#8a8984',
+    brightBlack: '#6b6a64', brightRed: '#bd4136', brightGreen: '#2e7827', brightYellow: '#855b00', brightBlue: '#2a63c4', brightMagenta: '#8a3fb8', brightCyan: '#0f7177', brightWhite: '#a3a29c',
   },
 };
+// A chat started in Dim writes its text in white and brightWhite, so on Light those two
+// are dark. Only for such chats: in a shell, white text on black has to stay white.
+const DIM_CHAT_ON_LIGHT = { ...TERM_THEMES.light, white: '#55544f', brightWhite: '#1f1f1d' };
 const FIND_DECORS = {
   dark: {
     matchBackground: '#5c4d24', matchBorder: '#7a6630', matchOverviewRuler: '#e0b050',
@@ -70,6 +73,22 @@ const systemDark = matchMedia('(prefers-color-scheme: dark)');
 // activeTheme is the family (light or dark, so Dim counts as dark); palette is the exact one.
 const activeTheme = () => (prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : prefs.theme === 'light' ? 'light' : 'dark');
 const palette = () => (prefs.theme === 'dim' ? 'dim' : activeTheme());
+// A running chat keeps the Claude Code theme it was started with (t.theme). The ANSI
+// themes take every color from the palette, so those chats are recolored in full: the
+// palette above plus the box rules in style.css. The others send fixed colors. When one
+// is shown on the opposite background, xterm shifts its text until it is readable, and
+// its boxes keep their color until the chat is reopened.
+function themeTerm(t) {
+  const chat = t.kind === 'claude' ? t.theme || '' : '';
+  const ansi = chat.endsWith('-ansi');
+  const light = activeTheme() === 'light';
+  const offTheme = !!chat && !ansi && chat.startsWith('light') !== light;
+  t.term.options.theme = light && chat === 'dark-ansi' ? DIM_CHAT_ON_LIGHT : TERM_THEMES[palette()];
+  t.term.options.minimumContrastRatio = offTheme ? 4.5 : 1;
+  t.host.classList.toggle('dark-ansi', chat === 'dark-ansi');
+  t.host.classList.toggle('light-ansi', chat === 'light-ansi');
+  t.host.classList.toggle('off-theme', offTheme);
+}
 let prefs = { ...PREF_DEFAULTS };
 let prefTimer;
 function savePrefs(patch) {
@@ -153,7 +172,8 @@ function createTerm(termId, info) {
   search.onDidChangeResults((r) => { if (find?.termId === termId) showFindCount(r.resultIndex, r.resultCount); });
   term.loadAddon(new Unicode11Addon.Unicode11Addon());
   term.unicode.activeVersion = '11';
-  t = { termId, term, fit, search, host, box, sessionId: info.sessionId || null, cwd: info.cwd, pid: info.pid, status: info.status, kind: info.kind || 'claude', project: info.project, label: info.label || null, startedAt: info.startedAt || Date.now(), muted: false, opened: false };
+  t = { termId, term, fit, search, host, box, sessionId: info.sessionId || null, cwd: info.cwd, pid: info.pid, status: info.status, kind: info.kind || 'claude', project: info.project, label: info.label || null, startedAt: info.startedAt || Date.now(), theme: info.theme, muted: false, opened: false };
+  themeTerm(t);
   terms.set(termId, t);
 
   term.onData((d) => {
@@ -2403,7 +2423,7 @@ function toggleSidebar() {
 function applyTheme() {
   const theme = palette();
   document.documentElement.dataset.theme = theme;
-  for (const t of terms.values()) t.term.options.theme = TERM_THEMES[theme];
+  for (const t of terms.values()) themeTerm(t);
   native('theme:' + activeTheme()); // window background and title bar controls
 }
 systemDark.addEventListener('change', () => { if (prefs.theme === 'system') applyTheme(); });
@@ -2555,7 +2575,7 @@ function settingsPopover() {
   themeSel.onchange = () => { savePrefs({ theme: themeSel.value }); applyTheme(); };
   themeField.append(themeSel);
   pop.append(themeField);
-  pop.append(el('div', 'hint', 'Chats use the matching Claude Code theme (Dim uses its ANSI colors theme). Chats already running switch when reopened.'));
+  pop.append(el('div', 'hint', 'Chats use the matching Claude Code theme (Dim uses its ANSI colors theme). A running chat keeps its Claude Code theme, so some of its colors change only when it is reopened.'));
   num('Interface text size', 'uiFontSize', 11, 17, 0.5, applyChrome);
   pop.append(el('div', 'hint', 'Sidebar, tabs, menus and Markdown previews.'));
   const f = el('label', 'field', 'Terminal font');

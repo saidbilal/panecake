@@ -81,7 +81,7 @@
   --active: #dfded8;
   --text: #1f1f1d;
   --text-2: #4b4b47;
-  --muted: #84837d;
+  --muted: #66655f;
   --accent: #c2603f;
   --amber: #c48a12;
   --blue: #2f6fd6;
@@ -105,8 +105,8 @@
   --tree: #cfcec8;
   --strong-line: #aaa9a3;
   --faint-line: #c9c8c2;
-  --dot-live: #b3b2ac;
-  --dot-elsewhere: #9d9c96;
+  --dot-live: #8c8b84;
+  --dot-elsewhere: #7d7c75;
   --chip: #e6e5e0;
   --chip-active: #d3d2cc;
   --close-hover: #dcdbd5;
@@ -114,6 +114,8 @@
   --ghost: #ffffff;
   --label-bg: rgba(255,255,255,.92);
   --shadow: rgba(0,0,0,.14);
+  --term-dim: #6b6a64;
+  --term-box: #eceae3;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: calc(13.5px * var(--ui-scale))/1.4 var(--ui); overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; }
@@ -288,6 +290,17 @@ body.multi .termhost { padding: 6px 2px 2px 10px; }
 .termhost .xterm.xterm-cursor-pointer { cursor: text; }
 .termhost .xterm.enable-mouse-events.xterm-cursor-pointer { cursor: default; }
 .termhost .xterm .xterm-cursor-pointer { cursor: inherit; }
+/* Light: xterm fades dim text to half strength, too faint on a light page. Colored dim
+   text and dim text on a colored background keep xterm's own color. */
+[data-theme="light"] .termhost .xterm-dim:not([style*="color"], [class*="xterm-bg-"], [class*="xterm-fg-"]),
+[data-theme="light"] .termhost .xterm-dim.xterm-fg-7:not([style*="color"], [class*="xterm-bg-"]),
+[data-theme="light"] .termhost.off-theme .xterm-dim:not([style*="background"], [class*="xterm-bg-"]) { color: var(--term-dim) !important; }
+/* Message boxes of chats on an ANSI theme. Claude Code uses the same palette entries for
+   text, so the box is set here instead of in the palette. brightRed on black is its logo. */
+[data-theme="light"] .termhost.dark-ansi .xterm-bg-0:not(.xterm-fg-9),
+[data-theme="light"] .termhost.dark-ansi .xterm-bg-8,
+[data-theme="light"] .termhost.light-ansi .xterm-bg-7 { background-color: var(--term-box) !important; }
+[data-theme="light"] .termhost.dark-ansi .xterm-dim:is(.xterm-bg-0, .xterm-bg-8) { color: var(--term-dim) !important; }
 .link-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .link-overlay div { position: absolute; border-bottom: 1.5px solid var(--blue); }
 .link-hover .xterm, .link-hover .xterm * { cursor: pointer !important; }

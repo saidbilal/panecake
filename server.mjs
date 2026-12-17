@@ -583,7 +583,7 @@ const whereLabel = (ep) => (ep === 'claude-desktop' ? 'Claude Desktop' : ep === 
 const terms = new Map();
 const termList = () => [...terms.values()].map((t) => ({
   termId: t.termId, sessionId: t.sessionId, pid: t.pid, cwd: t.cwd, status: t.status,
-  kind: t.kind, label: t.label || null, project: projectOf(t.cwd).path, startedAt: t.startedAt,
+  kind: t.kind, label: t.label || null, project: projectOf(t.cwd).path, startedAt: t.startedAt, theme: t.theme,
 }));
 
 // Claude Code draws with its own palette, so a chat started while Panecake is
@@ -603,9 +603,17 @@ function themeArgs(appTheme) {
   return ['--settings', JSON.stringify({ theme: appTheme })];
 }
 
+// The Claude Code theme a chat runs with, which the page needs to recolor it when
+// the app theme changes later. Claude Code's own default is dark.
+function chatTheme(args) {
+  const i = args.indexOf('--settings');
+  return (i < 0 ? claudeTheme() : JSON.parse(args[i + 1]).theme) || 'dark';
+}
+
 function startTerm({ sessionId, cwd, fork, cols, rows, theme }) {
   const isNew = !sessionId;
   const args = themeArgs(theme);
+  const ranTheme = chatTheme(args);
   let id = sessionId;
   if (isNew) { id = crypto.randomUUID(); args.push('--session-id', id); }
   else { args.push('--resume', sessionId); if (fork) args.push('--fork-session'); }
@@ -613,7 +621,7 @@ function startTerm({ sessionId, cwd, fork, cols, rows, theme }) {
     name: 'xterm-256color', cols: cols || 110, rows: rows || 34, cwd,
     env: ENV,
   });
-  const t = registerTerm(p, { kind: 'claude', cwd, status: 'starting', sessionId: fork ? null : id });
+  const t = registerTerm(p, { kind: 'claude', cwd, status: 'starting', sessionId: fork ? null : id, theme: ranTheme });
   evict();
   return t;
 }
@@ -891,7 +899,7 @@ async function api(req, res, url) {
       const { sessionId, fork, force, mkdir, cols, rows, theme } = body;
       if (sessionId && !UUID.test(sessionId)) return send(res, 400, { error: 'bad session id' });
       const already = !fork && [...terms.values()].find((t) => t.sessionId === sessionId && sessionId);
-      if (already) return send(res, 200, { termId: already.termId, sessionId: already.sessionId, pid: already.pid, kind: already.kind, project: projectOf(already.cwd).path, cwd: already.cwd });
+      if (already) return send(res, 200, { termId: already.termId, sessionId: already.sessionId, pid: already.pid, kind: already.kind, theme: already.theme, project: projectOf(already.cwd).path, cwd: already.cwd });
       const cwd = sessionId ? (cwdForSession(sessionId) || body.cwd) : body.cwd;
       if (!cwd || !path.isAbsolute(cwd)) return send(res, 400, { error: 'no folder for this chat' });
       if (!fs.existsSync(cwd)) {
@@ -904,7 +912,7 @@ async function api(req, res, url) {
       // Anything opened here stays in the sidebar, whatever kind of run started it.
       const mark = t.sessionId || sessionId;
       if (mark && !state.opened?.[mark]) { (state.opened ||= {})[mark] = 1; saveState(); }
-      return send(res, 200, { termId: t.termId, sessionId: t.sessionId, pid: t.pid, kind: t.kind, project: projectOf(t.cwd).path, cwd: t.cwd });
+      return send(res, 200, { termId: t.termId, sessionId: t.sessionId, pid: t.pid, kind: t.kind, theme: t.theme, project: projectOf(t.cwd).path, cwd: t.cwd });
     }
     case 'shell': {
       // `update` opens the shell in Panecake's own folder with the update command
