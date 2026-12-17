@@ -1,6 +1,7 @@
 // Panecake server: indexes Claude Code's transcripts for the sidebar and runs
-// the real `claude` binary in pseudo-terminals. It never writes inside ~/.claude;
-// renames and hides live in Panecake's own state file.
+// the real `claude` binary in pseudo-terminals. Codex and Freehand chats are listed
+// and run the same way when those CLIs are installed. It never writes inside
+// ~/.claude, ~/.codex or ~/.freehand; renames and hides live in Panecake's own state file.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -22,6 +23,8 @@ const STATE_FILE = path.join(APP_DIR, 'state.json');
 const CACHE_FILE = path.join(APP_DIR, 'index-cache.json');
 const TOKEN = crypto.randomBytes(24).toString('hex');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FREEHAND_ID = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-[0-9a-f]{6}$/; // the local time it began, then a random part
+const isChatId = (s) => typeof s === 'string' && (UUID.test(s) || FREEHAND_ID.test(s));
 const RING_BYTES = 2 * 1024 * 1024;
 
 // Before the rename, settings lived under "Claude Deck". Carry them over once.
@@ -60,16 +63,31 @@ function loginEnv() {
 }
 const ENV = loginEnv();
 
-function findClaude() {
-  const local = path.join(HOME, '.local/bin/claude');
+function findBin(name) {
+  const local = path.join(HOME, '.local/bin', name);
   if (fs.existsSync(local)) return local;
   for (const dir of (ENV.PATH || '').split(':')) {
-    const p = path.join(dir, 'claude');
+    const p = path.join(dir, name);
     if (dir && fs.existsSync(p)) return p;
   }
-  return 'claude';
+  return null;
 }
-const CLAUDE = findClaude();
+const CLAUDE = findBin('claude') || 'claude';
+
+// ---------- harnesses ----------
+// The sidebar has one list per harness. Codex and Freehand are offered when their
+// CLI is installed; their chats run in a PTY exactly as Claude Code's do.
+const CODEX_HOME = ENV.CODEX_HOME || path.join(HOME, '.codex');
+const CODEX_SESSIONS = path.join(CODEX_HOME, 'sessions'); // YYYY/MM/DD/rollout-<time>-<id>.jsonl
+const CODEX_NAMES = 'session_index.jsonl'; // in CODEX_HOME: the name Codex gave each chat
+const FREEHAND_SESSIONS = path.join(ENV.FREEHAND_HOME || path.join(HOME, '.freehand'), 'sessions'); // one folder per chat
+const HARNESSES = {
+  claude: { name: 'Claude', bin: CLAUDE, resume: (id) => ['--resume', id] },
+  codex: { name: 'Codex', bin: findBin('codex'), resume: (id, fork) => [fork ? 'fork' : 'resume', id] },
+  freehand: { name: 'Freehand', bin: findBin('freehand'), resume: (id, fork) => ['--resume', id, ...(fork ? ['--fork'] : [])] },
+};
+const harnessList = () => Object.entries(HARNESSES).filter(([, h]) => h.bin).map(([id, h]) => ({ id, name: h.name }));
+const harnessOf = (row) => row?.harness || 'claude';
 
 // ---------- persisted state ----------
 const DEFAULT_STATE = { titles: {}, hidden: {}, hiddenProjects: {}, prefs: {}, liveChats: [], pinned: [], pinnedProjects: [] };
@@ -149,7 +167,7 @@ function whatsNew(current) {
 const HEAD = 128 * 1024;
 const TAIL = 128 * 1024;
 const FRONT_MAX = 16 * 1024 * 1024;
-const INDEX_VERSION = 6; // raise when parsing changes, so old results are redone
+const INDEX_VERSION = 7; // raise when parsing changes, so old results are redone
 const index = new Map(); // sessionId -> parsed row
 let indexReady = false;
 let cache = {};
@@ -281,20 +299,144 @@ async function parseSession(file, st) {
   }
 }
 
-async function refreshFile(file) {
+// ---------- Codex transcripts ----------
+// The first line of a rollout file describes the chat: its id, folder, and whether a
+// person or another agent started it. It also holds the whole system prompt, so it is long.
+const CODEX_HEAD = 512 * 1024;
+const CODEX_META_MAX = 4 * 1024 * 1024;
+const codexId = (file) => path.basename(file, '.jsonl').slice(-36);
+
+// What the person typed. Codex sends context blocks as user messages of their own, and
+// puts attached files above a "## My request" heading.
+function codexPrompt(content) {
+  let text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('') : '';
+  const at = text.lastIndexOf('## My request');
+  if (at >= 0) text = text.slice(text.indexOf('\n', at) + 1 || text.length);
+  text = text.replace(/<\/?image\b[^>]*>/g, ' ').trim();
+  if (text.startsWith('<') || text.startsWith('# AGENTS.md instructions')) return '';
+  return cleanPrompt(text);
+}
+
+function codexPrompts(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line.includes('"role":"user"')) continue;
+    try {
+      const p = JSON.parse(line).payload;
+      const said = p?.type === 'message' && p.role === 'user' ? codexPrompt(p.content) : '';
+      if (said) out.push(said);
+    } catch {} // a line cut by the edge of the read
+  }
+  return out;
+}
+
+async function parseCodex(file, st) {
+  const fh = await fsp.open(file, 'r');
   try {
+    const read = async (len, at) => {
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, at);
+      return buf.toString('utf8');
+    };
+    let headLen = Math.min(CODEX_HEAD, st.size);
+    let head = await read(headLen, 0);
+    if (!head.includes('\n') && st.size > headLen) head = await read(headLen = Math.min(CODEX_META_MAX, st.size), 0);
+    let meta = {};
+    try { meta = JSON.parse(head.slice(0, head.indexOf('\n') + 1 || head.length)).payload || {}; } catch {}
+    const tailLen = Math.min(TAIL, st.size - headLen);
+    const said = codexPrompts(head);
+    const later = tailLen > 0 ? codexPrompts(await read(tailLen, st.size - tailLen)) : said;
+    // Reviewers and other helper agents record a transcript of their own.
+    const helper = !!meta.source && typeof meta.source === 'object';
+    const person = !helper && meta.source !== 'exec' && (!meta.thread_source || meta.thread_source === 'user');
+    return {
+      id: codexId(file), harness: 'codex', file, mtime: st.mtimeMs, size: st.size,
+      created: Date.parse(meta.timestamp) || st.birthtimeMs || st.mtimeMs,
+      cwd: typeof meta.cwd === 'string' ? meta.cwd : null, entrypoint: person ? 'cli' : 'auto',
+      origin: meta.originator || null, branch: meta.git?.branch || null, parent: meta.forked_from_id || null,
+      customTitle: null, aiTitle: null, firstPrompt: said[0] || '', lastPrompt: later.at(-1) || '',
+      skip: helper || !meta.id,
+    };
+  } finally {
+    await fh.close();
+  }
+}
+
+// Codex keeps chat names in a file of their own, one line per rename; the newest wins.
+let codexNames = new Map();
+let codexNamesAt = 0;
+async function loadCodexNames() {
+  try {
+    const file = path.join(CODEX_HOME, CODEX_NAMES);
     const st = await fsp.stat(file);
-    const id = path.basename(file, '.jsonl');
+    if (st.mtimeMs === codexNamesAt) return false;
+    const next = new Map();
+    for (const line of (await fsp.readFile(file, 'utf8')).split('\n')) {
+      try { const o = JSON.parse(line); if (o.id && o.thread_name) next.set(o.id, String(o.thread_name)); } catch {}
+    }
+    codexNames = next;
+    codexNamesAt = st.mtimeMs;
+    return true;
+  } catch { return false; }
+}
+
+// ---------- Freehand sessions ----------
+// A folder per chat: session.json says where it runs and what it is called, messages.json
+// lists what the person sent, and transcript.json is the conversation itself.
+async function freehandStat(dir) {
+  const info = await fsp.stat(path.join(dir, 'session.json'));
+  let { mtimeMs, size } = info;
+  for (const name of ['messages.json', 'transcript.json']) {
+    try {
+      const st = await fsp.stat(path.join(dir, name));
+      mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+      size += st.size;
+    } catch {}
+  }
+  return { mtimeMs, size, birthtimeMs: info.birthtimeMs };
+}
+
+async function parseFreehand(dir, st) {
+  const json = async (name) => { try { return JSON.parse(await fsp.readFile(path.join(dir, name), 'utf8')); } catch { return null; } };
+  const info = (await json('session.json')) || {};
+  const sent = await json('messages.json');
+  const said = (Array.isArray(sent) ? sent : []).map((m) => cleanPrompt(m?.text)).filter(Boolean);
+  const id = path.basename(dir);
+  const [, y, mo, d, h, mi, sec] = FREEHAND_ID.exec(id);
+  return {
+    id, harness: 'freehand', file: dir, mtime: st.mtimeMs, size: st.size,
+    // The id carries the start time; a fork gets a new id, so this is when it was forked.
+    created: new Date(y, mo - 1, d, h, mi, sec).getTime() || st.birthtimeMs || st.mtimeMs,
+    cwd: typeof info.cwd === 'string' ? info.cwd : null, entrypoint: info.interactive === false ? 'auto' : 'cli',
+    branch: info.worktree?.branch || null, parent: null,
+    customTitle: typeof info.title === 'string' ? info.title : null, aiTitle: null,
+    firstPrompt: said[0] || '', lastPrompt: said.at(-1) || '',
+  };
+}
+
+// How each harness's chats are found on disk: `file` is a transcript, or for Freehand the chat's folder.
+const SOURCES = {
+  claude: { id: (file) => path.basename(file, '.jsonl'), stat: (file) => fsp.stat(file), parse: parseSession },
+  codex: { id: codexId, stat: (file) => fsp.stat(file), parse: parseCodex },
+  freehand: { id: (dir) => path.basename(dir), stat: freehandStat, parse: parseFreehand },
+};
+
+async function refreshFile(file, harness = 'claude') {
+  const src = SOURCES[harness];
+  const id = src.id(file);
+  try {
+    const st = await src.stat(file);
     const prev = index.get(id);
     if (prev && prev.mtime === st.mtimeMs && prev.size === st.size) return false;
     const c = cache[id];
-    const next = c && c.mtime === st.mtimeMs && c.size === st.size ? c : await parseSession(file, st);
+    const next = c && c.mtime === st.mtimeMs && c.size === st.size ? c : await src.parse(file, st);
     // A chat that keeps talking keeps its folder, so moved-folder answers stay valid.
     if (!prev || prev.cwd !== next.cwd) moved = null;
     index.set(id, next);
     return true;
   } catch (e) {
-    if (e.code === 'ENOENT') { moved = null; return index.delete(path.basename(file, '.jsonl')); }
+    if (e.code === 'ENOENT') { moved = null; return index.delete(id); }
     return false;
   }
 }
@@ -304,6 +446,24 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: n }, async () => {
     while (i < items.length) await fn(items[i++]);
   }));
+}
+
+// Every Codex transcript and Freehand chat folder, for the harnesses that are installed.
+async function otherChats() {
+  const found = [];
+  if (HARNESSES.codex.bin) {
+    let names = [];
+    try { names = await fsp.readdir(CODEX_SESSIONS, { recursive: true }); } catch {}
+    for (const n of names) {
+      if (/(^|\/)rollout-[^/]*\.jsonl$/.test(n) && UUID.test(codexId(n))) found.push([path.join(CODEX_SESSIONS, n), 'codex']);
+    }
+  }
+  if (HARNESSES.freehand.bin) {
+    let names = [];
+    try { names = await fsp.readdir(FREEHAND_SESSIONS); } catch {}
+    for (const n of names) if (FREEHAND_ID.test(n)) found.push([path.join(FREEHAND_SESSIONS, n), 'freehand']);
+  }
+  return found;
 }
 
 async function fullScan() {
@@ -317,11 +477,15 @@ async function fullScan() {
       }
     } catch {}
   });
-  const seen = new Set(files.map((f) => path.basename(f, '.jsonl')));
+  const others = await otherChats();
+  const seen = new Set([...files.map((f) => path.basename(f, '.jsonl')), ...others.map(([f, h]) => SOURCES[h].id(f))]);
   for (const id of [...index.keys()]) if (!seen.has(id)) index.delete(id);
   moved = null;
-  await pool(files, 24, refreshFile);
+  await pool(files, 24, (f) => refreshFile(f));
+  await pool(others, 8, ([f, h]) => refreshFile(f, h));
+  await loadCodexNames();
   await loadDesktopMeta();
+  watchOthers();
   indexReady = true;
   fs.writeFile(CACHE_FILE, JSON.stringify({ version: INDEX_VERSION, rows: Object.fromEntries(index) }), () => {});
   announceChanged();
@@ -441,11 +605,20 @@ function titleOf(row) {
   const named = (t) => (t && t !== 'New session' && !bareCommand(t) ? t : null);
   const meta = desktopMeta.get(row.id);
   const chosen = meta?.titleSource && meta.titleSource !== 'auto' ? named(meta.title) : null;
-  return state.titles[row.id] || named(row.customTitle) || chosen || named(row.aiTitle) || named(meta?.title)
+  return state.titles[row.id] || named(row.customTitle) || chosen || named(row.aiTitle || codexNames.get(row.id)) || named(meta?.title)
     || row.firstPrompt || row.lastPrompt || 'New session';
 }
 
+// One list per installed harness. Pins and hidden projects are shared: a chat id belongs
+// to one harness, and a project folder means the same folder in each list.
 function sidebarData(includeAutomated, includeHidden, byCreated) {
+  const harnesses = harnessList();
+  const lists = {};
+  for (const h of harnesses) lists[h.id] = harnessChats(h.id, includeAutomated, includeHidden, byCreated);
+  return { ready: indexReady, harnesses, lists, pinned: state.pinned || [], pinnedProjects: state.pinnedProjects || [], home: HOME, hiddenProjects: state.hiddenProjects };
+}
+
+function harnessChats(harness, includeAutomated, includeHidden, byCreated) {
   // Opening a chat resumes it, and resuming appends to the transcript, so order by
   // last change moves a chat to the top on a click. Order by creation stays put.
   const when = (r) => (byCreated ? r.created : r.mtime);
@@ -456,12 +629,13 @@ function sidebarData(includeAutomated, includeHidden, byCreated) {
   const rows = [];
   let hiddenAutomated = 0;
   for (const row of index.values()) {
+    if (harnessOf(row) !== harness || row.skip) continue;
     const meta = desktopMeta.get(row.id);
     const live = liveIds.has(row.id) || pinned.has(row.id);
     // Scratch folders under the temp directory are throwaway agent runs.
     const scratch = /^\/(private\/)?tmp\//.test(rowCwd(row) || '');
     const interactive = !scratch && (row.entrypoint === 'cli' || row.entrypoint === 'claude-desktop' || !!meta);
-    const hasContent = row.firstPrompt || row.lastPrompt || row.customTitle || row.aiTitle || meta?.title || state.titles[row.id];
+    const hasContent = row.firstPrompt || row.lastPrompt || row.customTitle || row.aiTitle || codexNames.has(row.id) || meta?.title || state.titles[row.id];
     // A chat running anywhere right now always belongs in the list.
     if (!hasContent && !live && !registry.has(row.id)) continue;
     if (!live && !includeHidden && (state.hidden[row.id] || meta?.archived)) continue;
@@ -489,7 +663,7 @@ function sidebarData(includeAutomated, includeHidden, byCreated) {
   for (const r of rows) {
     const cwd = rowCwd(r);
     add({
-      id: r.id, title: titleOf(r), preview: r.lastPrompt || r.firstPrompt, cwd, branch: r.branch,
+      id: r.id, harness, title: titleOf(r), preview: r.lastPrompt || r.firstPrompt, cwd, branch: r.branch,
       worktree: projectOf(cwd).worktree, mtime: r.mtime, created: r.created || r.mtime, entrypoint: r.entrypoint,
       parent: r.parent || localToCli.get(desktopMeta.get(r.id)?.forkedFromLocal) || null,
       hidden: !!state.hidden[r.id] || !!desktopMeta.get(r.id)?.archived,
@@ -497,9 +671,9 @@ function sidebarData(includeAutomated, includeHidden, byCreated) {
   }
   // A brand-new chat has no transcript until its first message.
   for (const t of terms.values()) {
-    if (t.kind !== 'shell' && t.sessionId && !index.has(t.sessionId)) {
+    if (t.kind === harness && t.sessionId && !index.has(t.sessionId)) {
       add({
-        id: t.sessionId, title: state.titles[t.sessionId] || 'New session', preview: '', cwd: t.cwd, branch: null,
+        id: t.sessionId, harness, title: state.titles[t.sessionId] || 'New session', preview: '', cwd: t.cwd, branch: null,
         worktree: projectOf(t.cwd).worktree, mtime: t.startedAt, created: t.startedAt, parent: null, entrypoint: 'cli', pending: true,
       });
     }
@@ -512,7 +686,7 @@ function sidebarData(includeAutomated, includeHidden, byCreated) {
   }
   const projects = [...groups.values()].sort((a, b) => b.last - a.last);
   for (const g of projects) g.sessions.sort((a, b) => when(b) - when(a));
-  return { ready: indexReady, projects, pinned: state.pinned || [], pinnedProjects: state.pinnedProjects || [], hiddenAutomated, home: HOME, hiddenProjects: state.hiddenProjects };
+  return { projects, hiddenAutomated };
 }
 
 // ---------- live session registry ----------
@@ -546,6 +720,7 @@ let lastLive = '';
 async function tickLive() {
   await readRegistry();
   let moved = false;
+  const now = Date.now();
   for (const t of terms.values()) {
     if (t.kind === 'shell') {
       // Names the program in the foreground, such as vim or node.
@@ -553,6 +728,14 @@ async function tickLive() {
       try { fg = t.proc.process; } catch {}
       const shellName = path.basename(t.shell);
       t.label = fg && fg.replace(/^-/, '') !== shellName ? path.basename(fg) : null;
+      continue;
+    }
+    if (t.kind !== 'claude') {
+      t.status = await chatWorking(t) ? 'busy' : 'idle';
+      if (!t.tracking && now - (t.trackedAt || 0) >= (isChatId(t.sessionId) ? 3000 : 1000)) {
+        t.tracking = true;
+        trackChat(t).catch(() => {}).finally(() => { t.tracking = false; t.trackedAt = Date.now(); });
+      }
       continue;
     }
     const r = registryByPid.get(t.pid);
@@ -610,7 +793,15 @@ function chatTheme(args) {
   return (i < 0 ? claudeTheme() : JSON.parse(args[i + 1]).theme) || 'dark';
 }
 
-function startTerm({ sessionId, cwd, fork, cols, rows, theme }) {
+function startTerm({ harness, sessionId, cwd, fork, cols, rows, theme }) {
+  if (harness !== 'claude') {
+    // Both draw with the terminal's own palette, and both pick a new chat's id themselves.
+    const h = HARNESSES[harness];
+    const p = pty.spawn(h.bin, sessionId ? h.resume(sessionId, fork) : [], {
+      name: 'xterm-256color', cols: cols || 110, rows: rows || 34, cwd, env: { ...ENV, PWD: cwd },
+    });
+    return registerTerm(p, { kind: harness, cwd, status: 'starting', sessionId: fork ? null : sessionId || null });
+  }
   const isNew = !sessionId;
   const args = themeArgs(theme);
   const ranTheme = chatTheme(args);
@@ -641,6 +832,8 @@ function registerTerm(p, fields) {
     termId, pid: p.pid, proc: p, startedAt: Date.now(), lastViewed: Date.now(),
     chunks: [], ringSize: 0, evicted: false, ...fields,
   };
+  // Until a new Codex or Freehand chat's own id is known, it goes by a stand-in (see trackChat).
+  if (t.kind !== 'shell' && t.kind !== 'claude' && !t.sessionId) t.sessionId = 'new-' + termId;
   terms.set(termId, t);
   p.onData((d) => {
     t.chunks.push(d);
@@ -665,7 +858,7 @@ let shuttingDown = false;
 function rememberLiveChats() {
   if (shuttingDown) return;
   const ids = [...terms.values()]
-    .filter((t) => t.kind === 'claude' && t.sessionId)
+    .filter((t) => t.kind !== 'shell' && isChatId(t.sessionId))
     .sort((a, b) => b.lastViewed - a.lastViewed)
     .map((t) => t.sessionId);
   if (ids.join() === (state.liveChats || []).join()) return;
@@ -678,8 +871,10 @@ function rememberLiveChats() {
 function evict() {
   const max = Number(state.prefs.maxLive) || 10;
   const chats = [...terms.values()].filter((t) => t.kind !== 'shell');
+  // Only Claude chats are closed here. A Codex or Freehand chat's status reaches Panecake
+  // a moment late, and one that was just sent a message must not be closed.
   const idle = chats
-    .filter((t) => t.status === 'idle' && !visibleTerms.has(t.termId))
+    .filter((t) => t.kind === 'claude' && t.status === 'idle' && !visibleTerms.has(t.termId))
     .sort((a, b) => a.lastViewed - b.lastViewed);
   let excess = chats.length - max;
   for (const t of idle) {
@@ -689,6 +884,101 @@ function evict() {
   }
 }
 let visibleTerms = new Set();
+
+// ---------- which chat a Codex or Freehand process is on ----------
+// Neither has a registry like Claude Code's, and each names a new chat itself. Codex keeps
+// the transcript it is writing open, and Freehand locks a chat's folder while a turn runs,
+// so the files a process has open say which chat it is on, also after /new or /resume
+// inside it. A new chat with nothing open yet is matched to the chat that appeared in its
+// folder after it started.
+const CHAT_FILE = {
+  codex: (f) => (f.startsWith(CODEX_SESSIONS + '/') && /\/rollout-[^/]*\.jsonl$/.test(f) ? f : null),
+  freehand: (f) => (f.startsWith(FREEHAND_SESSIONS + '/') && f.endsWith('/.state/session.lock') ? path.dirname(path.dirname(f)) : null),
+};
+const lockFile = (row) => (row.harness === 'freehand' ? path.join(row.file, '.state/session.lock') : row.file);
+const realDir = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+
+function openFiles(pid) {
+  return new Promise((resolve) => {
+    execFile('/usr/sbin/lsof', ['-p', String(pid), '-Fn'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (_err, stdout) => {
+      resolve((stdout || '').split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1)));
+    });
+  });
+}
+
+function newChatFor(t) {
+  const taken = new Set([...terms.values()].map((o) => o.sessionId));
+  let found = null;
+  for (const r of index.values()) {
+    if (r.harness !== t.kind || r.skip || taken.has(r.id) || r.origin === 'Codex Desktop') continue;
+    if (r.created < t.startedAt - 2000 || !r.cwd || (r.cwd !== t.cwd && realDir(r.cwd) !== realDir(t.cwd))) continue;
+    if (!found || r.created < found.created) found = r;
+  }
+  return found?.id || null;
+}
+
+async function trackChat(t) {
+  const held = (await openFiles(t.pid)).map(CHAT_FILE[t.kind]).filter(Boolean);
+  for (const f of held) if (!index.has(SOURCES[t.kind].id(f))) await refreshFile(f, t.kind);
+  // A helper agent's transcript is open too; the chat is the one last written to.
+  const rows = held.map((f) => index.get(SOURCES[t.kind].id(f))).filter((r) => r && !r.skip).sort((a, b) => b.mtime - a.mtime);
+  t.locked = rows.length > 0;
+  const id = rows[0]?.id || (isChatId(t.sessionId) ? null : newChatFor(t));
+  if (!id || id === t.sessionId || !terms.has(t.termId)) return;
+  t.sessionId = id;
+  if (!state.opened?.[id]) { (state.opened ||= {})[id] = 1; saveState(); }
+  rememberLiveChats();
+  announceChanged();
+}
+
+// Whether a Codex or Freehand chat is in the middle of a turn. What it draws says nothing:
+// Freehand repaints its screen several times a second while idle. Each records its turns
+// on disk instead. Codex writes task_started when a turn begins and task_complete or
+// turn_aborted when it ends, so the last of those in the transcript decides. Freehand sets
+// "status" in the chat's meta.json, which stays "running" if the process died mid-turn, so
+// it counts only while the process also holds the chat's lock (t.locked, from trackChat).
+const TURN_TAIL = 256 * 1024;
+const TURN_MARKS = ['"type":"task_started"', '"type":"task_complete"', '"type":"turn_aborted"'];
+async function chatWorking(t) {
+  const row = index.get(t.sessionId);
+  if (!row?.file) return false; // a new chat nothing was sent in yet
+  try {
+    if (t.kind === 'freehand') {
+      const meta = path.join(row.file, '.state/meta.json');
+      const { mtimeMs } = await fsp.stat(meta);
+      if (mtimeMs !== t.turnSeen || row.id !== t.turnOf) {
+        t.turnSeen = mtimeMs;
+        t.turnOf = row.id;
+        t.running = JSON.parse(await fsp.readFile(meta, 'utf8')).status === 'running';
+        if (t.running) t.trackedAt = 0; // look at the lock on this tick, not seconds later
+      }
+      return !!t.running && !!t.locked;
+    }
+    const { size } = await fsp.stat(row.file);
+    if (size !== t.turnSeen || row.id !== t.turnOf) {
+      const len = Math.min(TURN_TAIL, size);
+      const buf = Buffer.alloc(len);
+      const fh = await fsp.open(row.file, 'r');
+      try { await fh.read(buf, 0, len, size - len); } finally { await fh.close(); }
+      const [started, ...ended] = TURN_MARKS.map((m) => buf.lastIndexOf(m));
+      // With none of them in the part read, a turn is running if it began before that part.
+      t.running = started > Math.max(...ended) || (started < 0 && Math.max(...ended) < 0 && size > len);
+      t.turnSeen = size;
+      t.turnOf = row.id;
+    }
+    return !!t.running;
+  } catch { return false; }
+}
+
+// A chat that another program has open, such as the Codex app: its process id and a name for it.
+async function heldElsewhere(row) {
+  const { stdout } = await run('/usr/sbin/lsof', ['-t', '--', lockFile(row)]);
+  const pid = (stdout || '').split('\n').map(Number).find((p) => p && p !== process.pid && ![...terms.values()].some((t) => t.pid === p));
+  if (!pid) return null;
+  const { stdout: cmd } = await run('/bin/ps', ['-o', 'comm=', '-p', String(pid)]);
+  const name = HARNESSES[row.harness].name;
+  return { pid, status: 'idle', where: /\.app\//.test(cmd || '') ? `the ${name} app` : `another ${name} process` };
+}
 
 function cwdForSession(id) {
   return rowCwd(index.get(id)) || [...terms.values()].find((t) => t.sessionId === id)?.cwd || null;
@@ -706,46 +996,76 @@ function announceChanged() {
   changedTimer = setTimeout(() => { changedTimer = null; broadcast({ t: 'changed' }); }, 800);
 }
 
-const dirty = new Set();
+const dirty = new Map(); // transcript or chat folder -> its harness
 let dirtyTimer;
+function touched(file, harness) {
+  dirty.set(file, harness);
+  clearTimeout(dirtyTimer);
+  dirtyTimer = setTimeout(async () => {
+    const files = [...dirty];
+    dirty.clear();
+    let any = false;
+    await pool(files, 8, async ([f, h]) => { if (await refreshFile(f, h)) any = true; });
+    if (any) announceChanged();
+  }, 700);
+}
 function watchProjects() {
   try {
     fs.watch(PROJECTS, { recursive: true }, (_ev, name) => {
       if (!name || !name.endsWith('.jsonl')) return;
       const parts = name.split(path.sep);
       if (parts.length !== 2) return; // subagent transcripts live deeper
-      dirty.add(path.join(PROJECTS, name));
-      clearTimeout(dirtyTimer);
-      dirtyTimer = setTimeout(async () => {
-        const files = [...dirty];
-        dirty.clear();
-        let any = false;
-        await pool(files, 8, async (f) => { if (await refreshFile(f)) any = true; });
-        if (any) announceChanged();
-      }, 700);
+      touched(path.join(PROJECTS, name), 'claude');
     });
   } catch (e) {
     console.error('watch failed', e.message);
   }
 }
 
+// Codex's and Freehand's folders may not exist yet when Panecake starts, so each full
+// scan tries again for the ones not watched so far.
+const watching = new Set();
+function watchOthers() {
+  const watch = (root, opts, on) => {
+    if (watching.has(root)) return;
+    try { fs.watch(root, opts, (_ev, name) => { if (name) on(name); }); watching.add(root); } catch {}
+  };
+  if (HARNESSES.codex.bin) {
+    watch(CODEX_SESSIONS, { recursive: true }, (name) => {
+      if (/(^|\/)rollout-[^/]*\.jsonl$/.test(name) && UUID.test(codexId(name))) touched(path.join(CODEX_SESSIONS, name), 'codex');
+    });
+    watch(CODEX_HOME, {}, async (name) => { if (name === CODEX_NAMES && await loadCodexNames()) announceChanged(); });
+  }
+  if (HARNESSES.freehand.bin) {
+    // A working chat also writes logs and tool output all the time; only these three files matter here.
+    watch(FREEHAND_SESSIONS, { recursive: true }, (name) => {
+      const [id, file, more] = name.split(path.sep);
+      if (!more && FREEHAND_ID.test(id) && (!file || /^(session|messages|transcript)\.json$/.test(file))) touched(path.join(FREEHAND_SESSIONS, id), 'freehand');
+    });
+  }
+}
+
 // ---------- content search ----------
-let searchProc = null;
-function searchContent(q) {
-  return new Promise((resolve) => {
-    if (searchProc) searchProc.kill();
-    const finish = (out) => {
-      resolve([...new Set(out.split('\n').filter(Boolean).map((f) => path.basename(f, '.jsonl')))]);
-    };
+// One search per harness, since each lays its transcripts out differently.
+let searchProcs = [];
+async function searchContent(q) {
+  for (const rg of searchProcs) rg.kill();
+  const places = [[PROJECTS, ['--glob', '*.jsonl', '--max-depth', '2'], SOURCES.claude.id]];
+  if (HARNESSES.codex.bin) places.push([CODEX_SESSIONS, ['--glob', 'rollout-*.jsonl'], codexId]);
+  if (HARNESSES.freehand.bin) places.push([FREEHAND_SESSIONS, ['--glob', 'transcript.json', '--max-depth', '2'], (f) => path.basename(path.dirname(f))]);
+  const procs = [];
+  const runs = places.map(([root, where, idOf]) => new Promise((resolve) => {
     // Claude Code bundles ripgrep: the same binary behaves as rg when argv0 is rg.
-    const rg = spawn(CLAUDE, ['-il', '-F', '--glob', '*.jsonl', '--max-depth', '2', '--', q, PROJECTS], { argv0: 'rg', env: ENV });
-    searchProc = rg;
+    const rg = spawn(CLAUDE, ['-il', '-F', ...where, '--', q, root], { argv0: 'rg', env: ENV });
+    procs.push(rg);
     let out = '';
     rg.stdout.on('data', (d) => { out += d; });
     rg.stderr.on('data', () => {});
     rg.on('error', () => resolve([]));
-    rg.on('close', () => { if (searchProc === rg) searchProc = null; finish(out); });
-  });
+    rg.on('close', () => resolve(out.split('\n').filter(Boolean).map(idOf)));
+  }));
+  searchProcs = procs;
+  return [...new Set((await Promise.all(runs)).flat())];
 }
 
 // ---------- HTTP ----------
@@ -897,7 +1217,12 @@ async function api(req, res, url) {
     }
     case 'open': {
       const { sessionId, fork, force, mkdir, cols, rows, theme } = body;
-      if (sessionId && !UUID.test(sessionId)) return send(res, 400, { error: 'bad session id' });
+      if (sessionId && !isChatId(sessionId)) return send(res, 400, { error: 'bad session id' });
+      // A chat resumes in the harness that wrote it; a new one starts in the list the sidebar shows.
+      const row = sessionId ? index.get(sessionId) : null;
+      const harness = row ? harnessOf(row) : sessionId ? 'claude' : String(body.harness || 'claude');
+      if (!Object.hasOwn(HARNESSES, harness) || !HARNESSES[harness].bin) return send(res, 200, { error: 'That command-line tool is not installed.' });
+      if (sessionId && !row && !UUID.test(sessionId)) return send(res, 200, { error: 'This chat no longer exists.' });
       const already = !fork && [...terms.values()].find((t) => t.sessionId === sessionId && sessionId);
       if (already) return send(res, 200, { termId: already.termId, sessionId: already.sessionId, pid: already.pid, kind: already.kind, theme: already.theme, project: projectOf(already.cwd).path, cwd: already.cwd });
       const cwd = sessionId ? (cwdForSession(sessionId) || body.cwd) : body.cwd;
@@ -906,11 +1231,14 @@ async function api(req, res, url) {
         if (!mkdir) return send(res, 200, { missingCwd: cwd });
         fs.mkdirSync(cwd, { recursive: true });
       }
-      const ext = sessionId && !fork && !force ? registry.get(sessionId) : null;
+      const check = sessionId && !fork && !force;
+      const ext = check && harness === 'claude' ? registry.get(sessionId) : null;
       if (ext) return send(res, 200, { conflict: { where: whereLabel(ext.entrypoint), pid: ext.pid, status: ext.status } });
-      const t = startTerm({ sessionId, cwd, fork, cols, rows, theme });
+      const held = check && harness !== 'claude' ? await heldElsewhere(row) : null;
+      if (held) return send(res, 200, { conflict: held });
+      const t = startTerm({ harness, sessionId, cwd, fork, cols, rows, theme });
       // Anything opened here stays in the sidebar, whatever kind of run started it.
-      const mark = t.sessionId || sessionId;
+      const mark = [t.sessionId, sessionId].find(isChatId);
       if (mark && !state.opened?.[mark]) { (state.opened ||= {})[mark] = 1; saveState(); }
       return send(res, 200, { termId: t.termId, sessionId: t.sessionId, pid: t.pid, kind: t.kind, theme: t.theme, project: projectOf(t.cwd).path, cwd: t.cwd });
     }
@@ -931,12 +1259,12 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true });
     }
     case 'rename':
-      if (!UUID.test(body.id || '')) return send(res, 400, {});
+      if (!isChatId(body.id)) return send(res, 400, {});
       if (body.title) state.titles[body.id] = String(body.title).slice(0, 200); else delete state.titles[body.id];
       saveState(); announceChanged();
       return send(res, 200, { ok: true });
     case 'hide':
-      if (!UUID.test(body.id || '')) return send(res, 400, {});
+      if (!isChatId(body.id)) return send(res, 400, {});
       if (body.hidden) state.hidden[body.id] = 1; else delete state.hidden[body.id];
       // Pinned chats always show, so hiding one unpins it.
       if (body.hidden) state.pinned = (state.pinned || []).filter((id) => id !== body.id);
@@ -946,7 +1274,7 @@ async function api(req, res, url) {
       // The whole list in the user's order. Ids without a transcript are kept, since
       // the list can arrive while chats are still being indexed.
       if (!Array.isArray(body.ids)) return send(res, 400, {});
-      state.pinned = [...new Set(body.ids.filter((id) => typeof id === 'string' && UUID.test(id)))].slice(0, 500);
+      state.pinned = [...new Set(body.ids.filter(isChatId))].slice(0, 500);
       for (const id of state.pinned) delete state.hidden[id];
       saveState(); announceChanged();
       return send(res, 200, { ok: true });
@@ -998,10 +1326,11 @@ async function api(req, res, url) {
       return send(res, 200, { mtime: st.mtimeMs, text: await fsp.readFile(body.path, 'utf8') });
     }
     case 'open-terminal': {
-      if (!UUID.test(body.sessionId || '')) return send(res, 400, {});
+      if (!isChatId(body.sessionId)) return send(res, 400, {});
       const cwd = cwdForSession(body.sessionId);
       if (!cwd || !fs.existsSync(cwd)) return send(res, 200, { error: 'folder not found' });
-      const cmd = `cd ${shq(cwd)} && ${shq(CLAUDE)} --resume ${body.sessionId}`;
+      const h = HARNESSES[harnessOf(index.get(body.sessionId))];
+      const cmd = `cd ${shq(cwd)} && ${[h.bin, ...h.resume(body.sessionId)].map(shq).join(' ')}`;
       const { err } = await run('/usr/bin/osascript', ['-e', `tell application "Terminal" to do script ${asq(cmd)}`, '-e', 'tell application "Terminal" to activate']);
       return send(res, 200, { error: err ? err.message : null });
     }

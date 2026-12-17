@@ -33,6 +33,10 @@ settings. When Claude Code updates, Panecake gets the update for free.
 - **Every chat in one sidebar.** Grouped by project and sorted by recent activity
   or by date created, with Claude Code's own automatic titles. Rename or hide
   chats without touching Claude Code's files.
+- **Codex and Freehand chats too.** When the `codex` or `freehand` CLI is
+  installed, pills at the top of the sidebar switch between Claude, Codex and
+  Freehand chats. Each runs its own real CLI, and chats from different ones can
+  sit side by side in the grid.
 - **Pinned chats.** Right-click a chat and choose Pin to top. Pinned chats stay
   above the projects; drag them into the order you want.
 - **Live status.** A spinner means a chat is working; an amber dot means it is
@@ -118,7 +122,8 @@ Watch the repository's releases on GitHub to hear about new versions.
 ## Privacy and security
 
 - **Read-only on Claude Code's data.** Panecake reads `~/.claude` (and Claude
-  Desktop's session list, if present) but never writes to them. Renames, hidden
+  Desktop's session list, if present) but never writes to them. The same goes
+  for `~/.codex` and `~/.freehand` when those CLIs are installed. Renames, hidden
   chats and preferences live in `~/Library/Application Support/Panecake/`.
 - **Local only.** The server listens on `127.0.0.1`, requires a token created at
   each launch, and checks the Host and WebSocket Origin headers, because it can type

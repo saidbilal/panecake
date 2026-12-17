@@ -1,4 +1,4 @@
-// Panecake client: sidebar plus one xterm.js terminal per live `claude` process.
+// Panecake client: sidebar plus one xterm.js terminal per live chat process or shell.
 'use strict';
 const TOKEN = location.hash.slice(1);
 const $ = (id) => document.getElementById(id);
@@ -20,7 +20,7 @@ const native = (msg) => { try { window.webkit?.messageHandlers?.panecake?.postMe
 
 const PREF_DEFAULTS = {
   theme: 'dark', uiFontSize: 13.5, fontSize: 13.5, lineHeight: 1.3, fontFamily: 'system', optionMeta: false, showAutomated: false, showHidden: false, sortBy: 'created',
-  maxLive: 10, updateCheck: true, skipUpdate: null, sidebarWidth: 300, sidebarHidden: false, collapsed: {}, expanded: {}, folds: {}, lastSession: null, layout: null, lastCwd: null,
+  harness: 'claude', maxLive: 10, updateCheck: true, skipUpdate: null, sidebarWidth: 300, sidebarHidden: false, collapsed: {}, expanded: {}, folds: {}, lastSession: null, layout: null, lastCwd: null,
 };
 const FONTS = {
   system: 'ui-monospace, "SF Mono", Menlo, monospace',
@@ -98,6 +98,7 @@ function savePrefs(patch) {
 }
 
 const terms = new Map(); // termId -> client terminal
+// What the server lists, plus `projects` and `hiddenAutomated` for the harness the sidebar shows (see pickList).
 let data = { projects: [], ready: false, hiddenAutomated: 0 };
 let external = {};
 let currentTerm = null; // terminal in the active pane
@@ -557,7 +558,8 @@ function panelFor(p) {
     n.append(el('p', 'drop-hint', 'Drag a chat here'));
     return n;
   }
-  n.append(el('h1', '', 'Panecake'), el('p', '', 'Pick a chat on the left, or start a new one. Every chat runs the real claude CLI.'));
+  const clis = (data.harnesses || []).map((h) => h.id);
+  n.append(el('h1', '', 'Panecake'), el('p', '', `Pick a chat on the left, or start a new one. Every chat runs the real ${clis.length > 1 ? `${clis.slice(0, -1).join(', ')} or ${clis.at(-1)}` : 'claude'} CLI.`));
   const keys = el('dl', 'keys');
   for (const [k, v] of [
     ['⌘N', 'New chat'], ['⌘J', 'New terminal in the active folder'], ['⌘K', 'Search chats'], ['⌘F', 'Find in this pane'],
@@ -1900,14 +1902,66 @@ async function refreshSessions() {
   if (prefs.showHidden) q.set('hidden', '1');
   if (prefs.sortBy !== 'active') q.set('sort', 'created');
   data = await api('sessions?' + q);
+  pickList();
   renderList();
   renderTabs();
   updateHeader();
   renderSummary();
 }
 
+// The sidebar lists one harness at a time, chosen with the pills at its top. Panes and
+// tabs are not tied to that choice: chats from different harnesses sit side by side.
+function harness() {
+  const ids = (data.harnesses || []).map((h) => h.id);
+  return ids.includes(prefs.harness) ? prefs.harness : ids[0] || 'claude';
+}
+const harnessName = (id) => (data.harnesses || []).find((h) => h.id === id)?.name || 'Claude';
+function pickList() {
+  const list = data.lists?.[harness()];
+  data.projects = list?.projects || [];
+  data.hiddenAutomated = list?.hiddenAutomated || 0;
+}
+function setHarness(id) {
+  if (id === harness()) return;
+  savePrefs({ harness: id });
+  cursorId = null;
+  pickList();
+  renderList();
+  $('list').scrollTop = 0;
+}
+// The buttons are built once and then only updated, so a click is never lost to a redraw.
+function renderHarnessTabs() {
+  const box = $('harness-tabs');
+  const all = data.harnesses || [];
+  box.hidden = all.length < 2;
+  const key = all.map((h) => h.id).join();
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.replaceChildren(...all.map((h) => {
+      const b = el('button');
+      b.dataset.id = h.id;
+      b.title = `${h.name} chats`;
+      b.append(el('span', '', h.name), el('span'));
+      b.onclick = () => { setHarness(h.id); refocus(); };
+      return b;
+    }));
+  }
+  const cur = harness();
+  for (const b of box.children) {
+    const live = [...terms.values()].filter((t) => t.kind === b.dataset.id);
+    const mark = live.some((t) => t.status === 'busy' || t.status === 'starting') ? 'spin'
+      : live.some((t) => t.status === 'waiting') ? 'dot waiting'
+        : [...unread].some((id) => findRow(id)?.harness === b.dataset.id) ? 'dot unread' : '';
+    b.classList.toggle('on', b.dataset.id === cur);
+    b.lastChild.className = mark;
+    b.lastChild.hidden = !mark;
+  }
+}
+
 function findRow(id) {
-  for (const g of data.projects) for (const s of g.sessions) if (s.id === id) return s;
+  for (const list of Object.values(data.lists || {})) {
+    for (const g of list.projects) for (const s of g.sessions) if (s.id === id) return s;
+  }
   return null;
 }
 function liveTermFor(id) {
@@ -1932,6 +1986,7 @@ function matches(row, g, q) {
 }
 
 function renderList() {
+  renderHarnessTabs();
   const list = $('list');
   const scroll = list.scrollTop;
   list.replaceChildren();
@@ -2332,7 +2387,7 @@ async function openSession(id, opts = {}) {
     return setNotice(
       target,
       'This chat’s folder no longer exists',
-      `${r.missingCwd} was removed, perhaps with its worktree, or moved somewhere Panecake could not find. Claude Code resumes a chat from its original folder, so opening it means recreating that folder empty. The files the chat worked on will not come back.`,
+      `${r.missingCwd} was removed, perhaps with its worktree, or moved somewhere Panecake could not find. A chat resumes from its original folder, so opening it means recreating that folder empty. The files the chat worked on will not come back.`,
       [['Recreate folder and open', () => openSession(id, { ...opts, pane: target, mkdir: true }), true], ['Cancel', () => dismissNotice(target)]],
     );
   }
@@ -2352,7 +2407,7 @@ async function openSession(id, opts = {}) {
 async function newChat(cwd) {
   closeMenus();
   const pane = freshPane();
-  const r = await api('open', { cwd, theme: palette(), ...termSize(pane) });
+  const r = await api('open', { cwd, harness: harness(), theme: palette(), ...termSize(pane) });
   const target = isAttached(pane) ? pane : activePane;
   if (r.error) return setNotice(target, 'Could not start a chat', r.error, [['OK', () => dismissNotice(target)]]);
   const created = terms.get(r.termId) || createTerm(r.termId, { ...r, cwd, status: 'starting' });
@@ -2479,6 +2534,13 @@ window.addEventListener('mousedown', (e) => {
 function rowMenu(e, r) {
   const t = liveTermFor(r.id);
   const isPinned = (data.pinned || []).includes(r.id);
+  // A new Codex or Freehand chat has no id of its own until its first message.
+  if (r.id.startsWith('new-')) {
+    return showMenu(e.clientX, e.clientY, [
+      { label: 'Open folder in Finder', fn: () => api('reveal', { path: r.cwd }) },
+      ...(t ? [{ label: 'Close process', fn: () => api('close', { termId: t.termId }) }] : []),
+    ]);
+  }
   showMenu(e.clientX, e.clientY, [
     { label: isPinned ? 'Unpin' : 'Pin to top', fn: () => togglePin(r.id) },
     { label: 'Rename…', fn: () => renamePrompt(r) },
@@ -2537,9 +2599,11 @@ async function openInTerminal(id) {
 
 function newChatMenu(anchor) {
   const r = anchor.getBoundingClientRect();
-  const projects = data.projects.filter((g) => g.path !== '(unknown)' && !g.issue).slice(0, 12);
+  // This harness's projects first, then folders only the other harnesses have chats in.
+  const known = [data.projects, ...Object.values(data.lists || {}).map((l) => l.projects)].flat();
+  const projects = known.filter((g, i) => g.path !== '(unknown)' && !g.issue && known.findIndex((o) => o.path === g.path) === i).slice(0, 12);
   showMenu(r.left, r.bottom + 4, [
-    { head: 'Start a new chat in' },
+    { head: (data.harnesses || []).length > 1 ? `Start a new ${harnessName(harness())} chat in` : 'Start a new chat in' },
     ...projects.map((g) => ({ label: g.name, fn: () => newChat(g.path) })),
     '-',
     { label: 'Choose a folder…', fn: async () => { const p = await api('pick-folder', {}); if (p.path) newChat(p.path); else refocus(); } },
@@ -2575,7 +2639,7 @@ function settingsPopover() {
   themeSel.onchange = () => { savePrefs({ theme: themeSel.value }); applyTheme(); };
   themeField.append(themeSel);
   pop.append(themeField);
-  pop.append(el('div', 'hint', 'Chats use the matching Claude Code theme (Dim uses its ANSI colors theme). A running chat keeps its Claude Code theme, so some of its colors change only when it is reopened.'));
+  pop.append(el('div', 'hint', `${(data.harnesses || []).length > 1 ? 'Claude chats' : 'Chats'} use the matching Claude Code theme (Dim uses its ANSI colors theme). A running chat keeps its Claude Code theme, so some of its colors change only when it is reopened.`));
   num('Interface text size', 'uiFontSize', 11, 17, 0.5, applyChrome);
   pop.append(el('div', 'hint', 'Sidebar, tabs, menus and Markdown previews.'));
   const f = el('label', 'field', 'Terminal font');

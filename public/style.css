@@ -134,6 +134,15 @@ body.no-sidebar #sidebar { display: none; }
 .icon:hover { background: var(--hover); color: var(--text); }
 .icon:disabled { opacity: .35; background: none; }
 
+/* One pill per installed harness; the sidebar lists the chosen one's chats. */
+#harness-tabs { flex: none; display: flex; gap: 2px; margin: 0 8px 6px; padding: 2px; border-radius: 999px; background: var(--chip); }
+#harness-tabs button { position: relative; flex: 1 1 auto; min-width: 0; height: 26px; display: flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: 999px; color: var(--text-2); font-size: calc(12.5px * var(--ui-scale)); }
+#harness-tabs button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#harness-tabs button:hover { color: var(--text); }
+#harness-tabs button.on { background: var(--chip-active); color: var(--text); }
+/* The status mark sits in the pill's corner, clear of the name at any sidebar width. */
+#harness-tabs button span:last-child { position: absolute; top: 3px; right: 4px; width: 6px; height: 6px; }
+
 .primary { padding: 2px 8px 6px; flex: none; }
 .nav { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 7px; color: var(--text); text-align: left; }
 .nav:hover { background: var(--hover); }
