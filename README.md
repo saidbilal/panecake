@@ -37,6 +37,9 @@ settings. When Claude Code updates, Panecake gets the update for free.
   installed, pills at the top of the sidebar switch between Claude, Codex and
   Freehand chats. Each runs its own real CLI, and chats from different ones can
   sit side by side in the grid.
+- **Freehand on your phone.** See the Freehand chats open in Panecake from your
+  phone and keep working in them: send messages, answer questions, stop a turn.
+  See [Freehand on your phone](#freehand-on-your-phone).
 - **Pinned chats.** Right-click a chat and choose Pin to top. Pinned chats stay
   above the projects; drag them into the order you want.
 - **Live status.** A spinner means a chat is working; an amber dot means it is
@@ -105,6 +108,27 @@ updates skip it, so macOS does not ask for permissions again.
 
 Versions before 0.2.0 have no Update button, so update those by hand once.
 Watch the repository's releases on GitHub to hear about new versions.
+
+## Freehand on your phone
+
+Claude Code can be followed from a phone with its own Remote Control. Freehand has
+no such feature, so Panecake adds one for the Freehand chats it runs. It is off
+until you turn it on.
+
+1. Install [Tailscale](https://tailscale.com/download) on the Mac and on the phone,
+   signed in to the same account. It is a private network between your devices.
+2. In Panecake, open Settings, then **Freehand on your phone**, and turn it on.
+3. Scan the code with the phone's camera.
+
+The phone lists the Freehand chats that are open in Panecake. A chat you open there
+is drawn at the phone's size; on the Mac it is marked "On your phone", with a button
+to take it back. The Mac has to be awake with Panecake open.
+
+Panecake still accepts connections only from the Mac itself; Tailscale carries them
+to your devices and nothing is put on the public internet. Freehand runs commands
+without asking, so anyone with both the link and access to your Tailscale network
+can run commands on the Mac. **New link** in the same window makes the old one stop
+working.
 
 ## Shortcuts
 

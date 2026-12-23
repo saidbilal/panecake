@@ -1,0 +1,48 @@
+/* The phone page. phone.js sets --bg and --text from the terminal palette the app shows. */
+:root { --bg: #1a1a1a; --text: #e2e2e0; --muted: #8b8b86; --line: #2f2f2f; --surface: #262626; --press: #363636; --accent: #d97757; --amber: #e0b050; --h: 100dvh; color-scheme: dark; }
+:root[data-theme="light"] { --muted: #66655f; --line: #e2e1dc; --surface: #ffffff; --press: #e8e7e2; --accent: #c2603f; --amber: #c48a12; color-scheme: light; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Roboto, sans-serif; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+body { position: fixed; inset: 0; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+[hidden] { display: none !important; }
+/* --h is the part of the screen the keyboard leaves free. */
+#app { position: absolute; top: 0; left: 0; right: 0; height: var(--h); display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#offline { flex: none; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 14px; text-align: center; }
+
+#list-view { overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
+h1 { margin: 20px 18px 10px; font-size: 24px; font-weight: 600; }
+.chat { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 18px; text-align: left; border-bottom: 1px solid var(--line); }
+.chat:active { background: var(--press); }
+.names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.names span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.names span:last-child { color: var(--muted); font-size: 13px; }
+.empty { margin: 8px 18px; color: var(--muted); }
+.mark { flex: none; width: 12px; height: 12px; border-radius: 50%; }
+.mark.idle { width: 8px; height: 8px; margin: 2px; background: var(--muted); }
+.mark.busy { border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+header { flex: none; display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 16px 0 4px; border-bottom: 1px solid var(--line); }
+#back { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; }
+#chat-title { font-weight: 500; line-height: 1.25; }
+#screen { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+/* Touches are read by phone.js, so the terminal never opens the keyboard on its own. */
+#term { position: absolute; inset: 4px 2px 0 6px; pointer-events: none; }
+.xterm .xterm-viewport { background: transparent !important; }
+#cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; background: var(--bg); text-align: center; }
+#cover p { margin: 0; color: var(--muted); max-width: 300px; }
+#cover button { height: 44px; padding: 0 20px; border-radius: 10px; background: var(--text); color: var(--bg); font-weight: 500; }
+
+#keys { flex: none; display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); }
+#keys button { flex: 1; height: 38px; border-radius: 8px; background: var(--surface); font-size: 15px; }
+#keys button:active { background: var(--press); }
+#composer { flex: none; display: flex; align-items: flex-end; gap: 8px; margin: 0; padding: 2px 8px calc(8px + env(safe-area-inset-bottom)); }
+.typing #composer { padding-bottom: 8px; }
+/* 16px, or iOS zooms the page when the box is tapped. */
+#text { flex: 1; min-width: 0; min-height: 42px; max-height: 132px; padding: 9px 13px; border: 1px solid var(--line); border-radius: 21px; outline: 0; resize: none; background: var(--surface); color: var(--text); font-family: inherit; font-size: 16px; line-height: 22px; }
+#text::placeholder { color: var(--muted); }
+#send { flex: none; width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; }
+#send:disabled { opacity: .4; }

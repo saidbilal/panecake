@@ -29,32 +29,6 @@ const FONTS = {
   fira: '"Fira Code", ui-monospace, Menlo, monospace',
   plex: '"IBM Plex Mono", ui-monospace, Menlo, monospace',
 };
-// Terminal palettes for each app theme. Claude Code adds colors of its own, so
-// the server starts chats with the matching Claude Code theme (see themeArgs).
-// Dim is a lower-contrast dark: Claude Code's dark theme draws text in pure
-// white whatever the palette says, so Dim chats use its ANSI-only theme, where
-// text is brightWhite, the user's message box is brightBlack, the Claude
-// orange is brightRed and selections are blue.
-const TERM_THEMES = {
-  dark: {
-    background: '#1a1a1a', foreground: '#e2e2e0', cursor: '#e2e2e0', cursorAccent: '#1a1a1a',
-    selectionBackground: '#4a5a78', selectionInactiveBackground: '#3a4252',
-    black: '#2a2a2a', red: '#e5766e', green: '#8fc27e', yellow: '#dcb56a', blue: '#7aa7e8', magenta: '#c69ae0', cyan: '#6fc0c4', white: '#d6d6d2',
-    brightBlack: '#6f6f6b', brightRed: '#f28b82', brightGreen: '#a8d695', brightYellow: '#ecc987', brightBlue: '#97bdf2', brightMagenta: '#d7b3ec', brightCyan: '#8bd4d7', brightWhite: '#f4f4f0',
-  },
-  dim: {
-    background: '#1f1f1f', foreground: '#d6d6d2', cursor: '#d6d6d2', cursorAccent: '#1f1f1f',
-    selectionBackground: '#3a4660', selectionInactiveBackground: '#33394a',
-    black: '#282828', red: '#c96f68', green: '#7fa874', yellow: '#c4a265', blue: '#5f87c2', magenta: '#b08cc4', cyan: '#66a6a9', white: '#a9a9a4',
-    brightBlack: '#4a4a47', brightRed: '#d98670', brightGreen: '#94bb86', brightYellow: '#d4b679', brightBlue: '#86a9db', brightMagenta: '#c4a2d6', brightCyan: '#7fbcbe', brightWhite: '#d6d6d2',
-  },
-  light: {
-    background: '#faf9f6', foreground: '#1f1f1d', cursor: '#1f1f1d', cursorAccent: '#faf9f6',
-    selectionBackground: '#c4d6f5', selectionInactiveBackground: '#dde4f0',
-    black: '#1f1f1d', red: '#b93a31', green: '#2b7424', yellow: '#855b00', blue: '#2a63c4', magenta: '#8a3fb8', cyan: '#0f7177', white: '#8a8984',
-    brightBlack: '#6b6a64', brightRed: '#bd4136', brightGreen: '#2e7827', brightYellow: '#855b00', brightBlue: '#2a63c4', brightMagenta: '#8a3fb8', brightCyan: '#0f7177', brightWhite: '#a3a29c',
-  },
-};
 // A chat started in Dim writes its text in white and brightWhite, so on Light those two
 // are dark. Only for such chats: in a shell, white text on black has to stay white.
 const DIM_CHAT_ON_LIGHT = { ...TERM_THEMES.light, white: '#55544f', brightWhite: '#1f1f1d' };
@@ -131,6 +105,7 @@ function connect() {
     for (const t of live.terms) if (!terms.has(t.termId)) { createTerm(t.termId, t); wsSend({ t: 'replay', id: t.termId }); }
     onLive(live);
     sendVisible();
+    wsSend({ t: 'palette', name: palette() });
     connectedResolve?.();
   };
 }
@@ -173,7 +148,7 @@ function createTerm(termId, info) {
   search.onDidChangeResults((r) => { if (find?.termId === termId) showFindCount(r.resultIndex, r.resultCount); });
   term.loadAddon(new Unicode11Addon.Unicode11Addon());
   term.unicode.activeVersion = '11';
-  t = { termId, term, fit, search, host, box, sessionId: info.sessionId || null, cwd: info.cwd, pid: info.pid, status: info.status, kind: info.kind || 'claude', project: info.project, label: info.label || null, startedAt: info.startedAt || Date.now(), theme: info.theme, muted: false, opened: false };
+  t = { termId, term, fit, search, host, box, sessionId: info.sessionId || null, cwd: info.cwd, pid: info.pid, status: info.status, kind: info.kind || 'claude', project: info.project, label: info.label || null, startedAt: info.startedAt || Date.now(), theme: info.theme, phone: info.phone || null, muted: false, opened: false };
   themeTerm(t);
   terms.set(termId, t);
 
@@ -203,6 +178,7 @@ function ensureOpened(t) {
   if (t.opened) return;
   t.term.open(t.box);
   t.opened = true;
+  setPhone(t, t.phone);
   setupLinks(t);
   // An image on the clipboard goes to the CLI's own paste shortcut, which reads the
   // system clipboard itself. Plain text uses the terminal's normal paste.
@@ -229,8 +205,29 @@ function replayInto(id, d) {
   });
 }
 
+// A chat open on a phone is drawn at the phone's size, and this terminal follows it, with a
+// button to take it back. Without a size, the chat fits its pane again.
+function setPhone(t, size) {
+  const had = t.phone;
+  t.phone = size || null;
+  t.host.classList.toggle('on-phone', !!size);
+  if (size) {
+    t.term.resize(size.cols, size.rows);
+    if (!t.phoneBar) {
+      t.phoneBar = el('div', 'phone-bar', 'On your phone');
+      const b = el('button', 'btn', 'Use it here');
+      b.onclick = () => { api('phone-take', { termId: t.termId }); t.term.focus(); };
+      t.phoneBar.append(b);
+    }
+    t.host.append(t.phoneBar);
+  } else {
+    t.phoneBar?.remove();
+    if (had) fitTerm(t, true);
+  }
+}
+
 function fitTerm(t, nudge) {
-  if (!t.opened || !t.host.classList.contains('show')) return;
+  if (t.phone || !t.opened || !t.host.classList.contains('show')) return;
   try {
     t.fit.fit();
     const { cols, rows } = t.term;
@@ -1798,6 +1795,7 @@ function onLive(m) {
     const was = t.status;
     t.status = info.status;
     t.pid = info.pid;
+    if (JSON.stringify(t.phone) !== JSON.stringify(info.phone || null)) setPhone(t, info.phone);
     if (t.label !== info.label) {
       // A program finishing in a terminal nobody is looking at is worth flagging.
       if (t.kind === 'shell' && t.label && !info.label && !visiblePaneForTerm(t.termId)) unread.add('term:' + t.termId);
@@ -2488,6 +2486,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = theme;
   for (const t of terms.values()) themeTerm(t);
   native('theme:' + activeTheme()); // window background and title bar controls
+  wsSend({ t: 'palette', name: palette() }); // for a phone showing one of the chats
 }
 systemDark.addEventListener('change', () => { if (prefs.theme === 'system') applyTheme(); });
 function applyChrome() {
@@ -2669,6 +2668,11 @@ function settingsPopover() {
   pop.append(el('div', 'hint', 'Idle chats past this limit close their process and resume when clicked.'));
   check('Sound when a turn ends', 'sounds', (data.harnesses || []).length > 1 ? 'Claude, Codex and Freehand each sound different. A turn that failed or was interrupted has its own sound, and so does Claude waiting on you.' : 'A turn that failed or was interrupted has its own sound, and so does a chat waiting on you.');
   check('Check for updates', 'updateCheck', `Asks GitHub for the newest release at launch and twice a day. Nothing about you or your chats is sent. You have version ${appVersion}.`, () => { if (!prefs.updateCheck) showUpdate(null); });
+  if ((data.harnesses || []).some((h) => h.id === 'freehand')) {
+    const b = el('button', 'btn notes-btn', 'Freehand on your phone\u2026');
+    b.onclick = (e) => { e.stopPropagation(); closeMenus(); showPhone(); };
+    pop.append(b);
+  }
   if (hasNotes) {
     const b = el('button', 'btn notes-btn', `What\u2019s new in ${appVersion}`);
     b.onclick = async (e) => { e.stopPropagation(); closeMenus(); showWhatsNew(await api('whats-new')); };
@@ -2680,6 +2684,112 @@ function settingsPopover() {
   pop.style.top = 'auto';
   pop.style.bottom = (innerHeight - r.top + 6) + 'px';
 }
+
+// ---------- Freehand on your phone ----------
+// Turns phone access on or off and shows the code to scan. The server does the work
+// (phone.mjs); this asks it how things stand every two seconds while it is open.
+function qrSvg(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  let d = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x} ${y}h1v1h-1z`;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `-3 -3 ${n + 6} ${n + 6}`); // cameras need the empty border
+  svg.setAttribute('class', 'qr');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
+function showPhone() {
+  $('phone-setup')?.remove();
+  const veil = el('div', 'veil');
+  veil.id = 'phone-setup';
+  const card = el('div', 'wn-card');
+  const body = el('div', 'wn-body');
+  const actions = el('div', 'wn-actions');
+  card.append(el('div', 'wn-title', 'Freehand on your phone'), body, actions);
+  veil.append(card);
+  let shown = '';
+  let timer;
+  let closed = false;
+  const button = (label, fn, primary) => {
+    const b = el('button', 'btn' + (primary ? ' primary-btn' : ''), label);
+    b.onclick = fn;
+    actions.append(b);
+    return b;
+  };
+  const steps = (...items) => { const ol = el('ol'); ol.append(...items.map((i) => el('li', '', i))); return ol; };
+  const draw = (s) => {
+    const key = JSON.stringify([s.on, s.state, s.url, s.detail, s.error]);
+    if (key === shown || closed) return;
+    shown = key;
+    body.replaceChildren();
+    actions.replaceChildren();
+    const off = () => button('Turn off', () => change({ on: false }));
+    if (s.error) body.append(el('p', '', s.error));
+    else if (!s.on) {
+      body.append(
+        el('p', '', 'See the Freehand chats open in Panecake on your phone and keep working in them: read along, send messages, answer questions and stop a turn.'),
+        el('p', '', 'Your phone reaches this Mac through Tailscale, a private network between your own devices. Nothing is put on the public internet.'),
+        el('p', '', 'Freehand runs commands without asking, so anyone who has both the link and access to your Tailscale network can run commands on this Mac.'),
+      );
+      button('Turn on', () => change({ on: true }), true);
+    } else if (s.state === 'on') {
+      const link = el('p', 'phone-link', s.url.split('#')[0]);
+      body.append(qrSvg(s.url), el('p', '', 'Scan this with your phone\u2019s camera. The phone needs the Tailscale app, signed in to the same account and connected.'), link,
+        el('p', 'phone-note', 'Keep this Mac awake and Panecake open. The link stays the same until you choose New link, which also disconnects every phone.'));
+      off();
+      button('New link', () => change({ renew: true }));
+      const copy = button('Copy link', async () => { await api('clipboard', { text: s.url }); copy.textContent = 'Copied'; });
+    } else if (s.state === 'missing') {
+      body.append(el('p', '', 'Tailscale is not installed on this Mac.'),
+        steps('Install Tailscale here and sign in.', 'Install it on your phone and sign in to the same account.', 'The code to scan appears in this window.'));
+      off();
+      button('Get Tailscale', () => api('open-url', { url: 'https://tailscale.com/download' }), true);
+    } else if (s.state === 'signed-out') {
+      body.append(el('p', '', 'Tailscale is not connected on this Mac. Open it, sign in and connect. The code to scan then appears here.'));
+      off();
+    } else if (s.state === 'error') {
+      body.append(el('p', '', 'Tailscale could not share the chats with your phone. Panecake keeps trying.'), el('p', 'phone-note', s.detail));
+      off();
+    } else {
+      body.append(el('p', '', 'Connecting to Tailscale\u2026'));
+      off();
+    }
+    button('Close', close, s.state === 'on');
+  };
+  const ask = async (change) => {
+    clearTimeout(timer);
+    try { draw(await api('phone', change)); } catch {}
+    clearTimeout(timer);
+    if (!closed) timer = setTimeout(ask, 2000);
+  };
+  const change = (what) => { for (const b of actions.children) b.disabled = true; shown = ''; ask(what); };
+  // Keys stay with the window, so nothing is typed into the chat behind it.
+  const keys = (e) => {
+    if (e.metaKey || e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && veil.contains(document.activeElement))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') close();
+  };
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+    veil.remove();
+    window.removeEventListener('keydown', keys, true);
+    refocus();
+  }
+  veil.addEventListener('mousedown', (e) => { if (e.target === veil) close(); });
+  window.addEventListener('keydown', keys, true);
+  document.activeElement?.blur?.();
+  document.body.append(veil);
+  ask();
+}
+
 // ---------- updates ----------
 // The server checks GitHub; this shows a footer button while a newer release exists.
 let appVersion = '';

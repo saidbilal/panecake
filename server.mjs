@@ -1,6 +1,7 @@
 // Panecake server: indexes Claude Code's transcripts for the sidebar and runs
 // the real `claude` binary in pseudo-terminals. Codex and Freehand chats are listed
-// and run the same way when those CLIs are installed. It never writes inside
+// and run the same way when those CLIs are installed. phone.mjs offers the Freehand
+// ones to the user's phone when that is turned on. It never writes inside
 // ~/.claude, ~/.codex or ~/.freehand; renames and hides live in Panecake's own state file.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -12,6 +13,7 @@ import { spawn, spawnSync, execFile } from 'node:child_process';
 import pty from 'node-pty';
 import { WebSocketServer } from 'ws';
 import { readNotes } from './scripts/notes.mjs';
+import { createPhone, isPhoneKind } from './phone.mjs';
 
 const HOME = os.homedir();
 const ROOT = import.meta.dirname;
@@ -750,12 +752,15 @@ async function tickLive() {
     }
   }
   if (moved) rememberLiveChats();
-  const payload = JSON.stringify({ terms: termList(), external: externalLive() });
-  if (payload !== lastLive) {
-    lastLive = payload;
-    broadcast({ t: 'live', ...JSON.parse(payload) });
-  }
+  pushLive();
+  phone.tick();
   if (moved) announceChanged();
+}
+function pushLive() {
+  const payload = JSON.stringify({ terms: termList(), external: externalLive() });
+  if (payload === lastLive) return;
+  lastLive = payload;
+  broadcast({ t: 'live', ...JSON.parse(payload) });
 }
 
 // ---------- turn sounds ----------
@@ -808,6 +813,7 @@ const terms = new Map();
 const termList = () => [...terms.values()].map((t) => ({
   termId: t.termId, sessionId: t.sessionId, pid: t.pid, cwd: t.cwd, status: t.status,
   kind: t.kind, label: t.label || null, project: projectOf(t.cwd).path, startedAt: t.startedAt, theme: t.theme,
+  phone: t.phoneSize || null, // the size of the phone it is open on
 }));
 
 // Claude Code draws with its own palette, so a chat started while Panecake is
@@ -881,9 +887,11 @@ function registerTerm(p, fields) {
     t.ringSize += d.length;
     while (t.ringSize > RING_BYTES && t.chunks.length > 1) t.ringSize -= t.chunks.shift().length;
     broadcast({ t: 'out', id: termId, d });
+    if (isPhoneKind(t)) phone.output(t, d);
   });
   p.onExit(({ exitCode }) => {
     terms.delete(termId);
+    if (isPhoneKind(t)) phone.ended(t);
     rememberLiveChats();
     broadcast({ t: 'exit', id: termId, code: exitCode, evicted: t.evicted, sessionId: t.sessionId, kind: t.kind });
     announceChanged();
@@ -1027,6 +1035,22 @@ async function heldElsewhere(row) {
 function cwdForSession(id) {
   return rowCwd(index.get(id)) || [...terms.values()].find((t) => t.sessionId === id)?.cwd || null;
 }
+
+// ---------- Freehand chats on a phone ----------
+// Claude Code can be followed from a phone by itself (Remote Control); Freehand cannot, so
+// phone.mjs offers the chats running here. Off until turned on in Settings.
+let appPalette = 'dark'; // what the page shows, so a phone uses the colors the chat was drawn for
+const phone = createPhone({
+  dir: APP_DIR, root: ROOT, env: ENV, findBin,
+  // Newest chat first, by when it was created: its process starts anew each time it is resumed.
+  chats: () => [...terms.values()].filter(isPhoneKind).map((t) => ({ t, row: index.get(t.sessionId) })).sort((a, b) => (b.row?.created || b.t.startedAt) - (a.row?.created || a.t.startedAt)).map(({ t, row }) => {
+    const p = projectOf(t.cwd);
+    return { id: t.termId, title: row ? titleOf(row) : state.titles[t.sessionId] || 'New session', project: p.path === HOME ? 'Home' : path.basename(p.path) || p.path, status: t.status };
+  }),
+  term: (id) => { const t = terms.get(id); return t && isPhoneKind(t) ? t : null; },
+  theme: () => appPalette,
+  onHold: () => pushLive(),
+});
 
 // ---------- change notifications ----------
 const clients = new Set();
@@ -1297,6 +1321,22 @@ async function api(req, res, url) {
       if (body.update) t.proc.write(UPDATE_CMD);
       return send(res, 200, { termId: t.termId, pid: t.pid, cwd: t.cwd, kind: t.kind, project: projectOf(cwd).path, startedAt: t.startedAt });
     }
+    case 'phone': {
+      // GET says how things stand; POST turns it on or off, or replaces the link.
+      if (typeof body.on === 'boolean') {
+        if (body.on && !HARNESSES.freehand.bin) return send(res, 200, { error: 'Freehand is not installed.' });
+        state.phone = body.on;
+        saveState();
+        if (body.on) await phone.start(); else phone.stop();
+      }
+      if (body.renew) phone.renew();
+      return send(res, 200, await phone.info());
+    }
+    case 'phone-take': {
+      const t = terms.get(body.termId);
+      if (t) phone.takeBack(t);
+      return send(res, 200, { ok: true });
+    }
     case 'close': {
       const t = terms.get(body.termId);
       if (t) t.proc.kill();
@@ -1447,7 +1487,8 @@ server.on('upgrade', (req, socket, head) => {
       try { m = JSON.parse(raw); } catch { return; }
       const t = terms.get(m.id);
       if (m.t === 'input' && t) t.proc.write(m.d);
-      else if (m.t === 'resize' && t && m.cols > 1 && m.rows > 1) {
+      else if (m.t === 'palette') { if (/^(dark|dim|light)$/.test(m.name)) appPalette = m.name; }
+      else if (m.t === 'resize' && t && !t.holder && m.cols > 1 && m.rows > 1) { // a phone holding it decides
         try { t.proc.resize(m.cols, m.rows); } catch {}
       } else if (m.t === 'visible') {
         visibleTerms = new Set(m.ids || []);
@@ -1466,6 +1507,7 @@ function shutdown() {
     clearTimeout(saveTimer);
     try { fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(state, null, 1)); fs.renameSync(STATE_FILE + '.tmp', STATE_FILE); } catch {}
   }
+  phone.stop();
   for (const t of terms.values()) { try { t.proc.kill(); } catch {} }
   setTimeout(() => process.exit(0), 300);
 }
@@ -1483,6 +1525,7 @@ server.listen(Number(process.env.PANECAKE_PORT) || 0, '127.0.0.1', async () => {
   setInterval(tickLive, 1000);
   setInterval(() => fullScan().catch(() => {}), 5 * 60 * 1000);
   setTimeout(checkForUpdate, 5000);
+  if (state.phone && HARNESSES.freehand.bin) phone.start();
   setInterval(checkForUpdate, 12 * 60 * 60 * 1000);
   await readRegistry();
   fullScan().catch((e) => { console.error(e); indexReady = true; announceChanged(); });

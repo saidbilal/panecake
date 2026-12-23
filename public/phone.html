@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<title>Panecake</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="phone.css">
+</head>
+<body>
+<div id="app">
+  <div id="offline" hidden></div>
+  <section id="list-view">
+    <h1>Freehand chats</h1>
+    <div id="chats"></div>
+  </section>
+  <section id="chat-view" hidden>
+    <header>
+      <button id="back" aria-label="All chats"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+      <div class="names"><span id="chat-title"></span><span id="chat-sub"></span></div>
+      <span id="chat-mark" class="mark"></span>
+    </header>
+    <div id="screen"><div id="term"></div>
+      <div id="cover" hidden><p id="cover-text"></p><button id="cover-btn"></button></div>
+    </div>
+    <div id="keys">
+      <button data-key="esc" aria-label="Escape: stop the turn or go back">esc</button>
+      <button data-key="tab">tab</button>
+      <button data-key="left" aria-label="Left">←</button>
+      <button data-key="up" aria-label="Up">↑</button>
+      <button data-key="down" aria-label="Down">↓</button>
+      <button data-key="right" aria-label="Right">→</button>
+      <button data-key="enter" aria-label="Enter">⏎</button>
+    </div>
+    <form id="composer">
+      <textarea id="text" rows="1" placeholder="Message Freehand" enterkeyhint="enter"></textarea>
+      <button id="send" type="submit" aria-label="Send"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button>
+    </form>
+  </section>
+</div>
+<script src="themes.js"></script>
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="vendor/addon-unicode11.js"></script>
+<script src="phone.js"></script>
+</body>
+</html>
