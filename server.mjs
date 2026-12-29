@@ -1159,7 +1159,22 @@ const send = (res, code, obj) => {
   res.writeHead(code, { 'content-type': 'application/json' });
   res.end(JSON.stringify(obj));
 };
-const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { env: ENV }, (err, stdout) => resolve({ err, stdout })));
+const run = (cmd, args, opts) => new Promise((resolve) => execFile(cmd, args, { env: ENV, ...opts }, (err, stdout) => resolve({ err, stdout })));
+
+// The files copied in Finder, which the page cannot see the paths of. PANECAKE_PASTEBOARD
+// names another pasteboard, so tests leave the real clipboard alone.
+const CLIPBOARD_FILES = `ObjC.import('AppKit');
+function run(argv) {
+  const pb = argv[0] ? $.NSPasteboard.pasteboardWithName(argv[0]) : $.NSPasteboard.generalPasteboard;
+  const urls = pb.readObjectsForClassesOptions($([$.NSURL.class]), $({ NSPasteboardURLReadingFileURLsOnlyKey: true }));
+  const paths = [];
+  for (let i = 0; i < (urls.isNil() ? 0 : urls.count); i++) paths.push(ObjC.unwrap(urls.objectAtIndex(i).path));
+  return JSON.stringify(paths);
+}`;
+async function clipboardFiles() {
+  const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_FILES, process.env.PANECAKE_PASTEBOARD || ''], { timeout: 2000 });
+  try { return JSON.parse(stdout); } catch { return []; }
+}
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const asq = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
@@ -1423,6 +1438,8 @@ async function api(req, res, url) {
       pb.stdin.end(String(body.text ?? ''));
       return send(res, 200, { ok: true });
     }
+    case 'clipboard-files':
+      return send(res, 200, { paths: await clipboardFiles() });
     case 'open-url': {
       // Links come from terminal output, so only web links open directly.
       // A file link is revealed in Finder rather than launched.

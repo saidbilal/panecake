@@ -180,17 +180,33 @@ function ensureOpened(t) {
   t.opened = true;
   setPhone(t, t.phone);
   setupLinks(t);
-  // An image on the clipboard goes to the CLI's own paste shortcut, which reads the
-  // system clipboard itself. Plain text uses the terminal's normal paste.
+  // Plain text uses the terminal's normal paste. Copied files and copied images both show
+  // up here as files, without a path, so the server is asked which it is.
   t.box.addEventListener('paste', (e) => {
     const items = [...(e.clipboardData?.items || [])];
-    const hasText = items.some((i) => i.type === 'text/plain');
-    if (!hasText && items.some((i) => i.type.startsWith('image/'))) {
-      e.preventDefault();
-      e.stopPropagation();
-      sendInput(t.termId, '\x16');
-    }
+    if (!items.some((i) => i.kind === 'file')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const text = e.clipboardData.getData('text/plain');
+    const image = items.some((i) => i.type.startsWith('image/'));
+    pasteFiles(t, () => { if (text) t.term.paste(text); else if (image) sendInput(t.termId, '\x16'); });
   }, true);
+}
+
+// Pastes the paths of the files copied in Finder. With none on the clipboard, `otherwise`
+// runs: an image goes to the CLI's own paste shortcut (Ctrl+V), which reads the clipboard
+// itself. For a copied file that shortcut would only find Finder's icon of it.
+async function pasteFiles(t, otherwise) {
+  let paths = [];
+  try { paths = (await api('clipboard-files')).paths || []; } catch {}
+  if (paths.length) pastePaths(t, paths); else otherwise();
+}
+
+function pastePaths(t, paths) {
+  // A control character in a file name would act as a key press.
+  const quoted = paths.filter((p) => !/[\x00-\x1f\x7f]/.test(p))
+    .map((p) => (/[^\w@%+=:,./-]/.test(p) ? `'${p.replace(/'/g, `'\\''`)}'` : p)).join(' ');
+  if (quoted) t.term.paste(quoted + ' ');
 }
 
 function replayInto(id, d) {
@@ -1842,6 +1858,13 @@ function handleTermKey(e, t) {
     e.preventDefault();
     return false;
   }
+  // Ctrl+V is the CLIs' own paste shortcut; in a shell it means something else. The key
+  // code is what xterm goes by, so this matches on every keyboard layout.
+  if (e.ctrlKey && e.keyCode === 86 && !e.shiftKey && !e.altKey && t.kind !== 'shell') {
+    e.preventDefault();
+    pasteFiles(t, () => sendInput(t.termId, '\x16'));
+    return false;
+  }
   if (e.altKey && !e.ctrlKey && !prefs.optionMeta) {
     if (e.key === 'ArrowLeft') { sendInput(t.termId, '\x1bb'); return false; }
     if (e.key === 'ArrowRight') { sendInput(t.termId, '\x1bf'); return false; }
@@ -2984,8 +3007,7 @@ window.panecakeBusyCount = () => [...terms.values()].filter((t) => t.status === 
 window.panecakeDrop = (paths) => {
   const t = terms.get(activePane.termId);
   if (!t) return;
-  const quoted = paths.map((p) => (/[^\w@%+=:,./-]/.test(p) ? `'${p.replace(/'/g, `'\\''`)}'` : p)).join(' ');
-  t.term.paste(quoted + ' ');
+  pastePaths(t, paths);
   t.term.focus();
 };
 

@@ -58,6 +58,8 @@ settings. When Claude Code updates, Panecake gets the update for free.
   closes its tab. Right-click a tab to close it, the other tabs, or all of them.
 - **Terminals (⌘J).** A shell in the active chat's folder. Running programs get a
   green dot in the sidebar.
+- **Paste files.** Copy files in Finder and paste them into a chat or terminal
+  with ⌘V to get their paths. Claude Code attaches images as usual.
 - **⌘-click.** Paths and links in any terminal: folders and files show in Finder
   (nothing is launched), web links open in the browser, and `.md` files open in a
   sanitized preview pane.
