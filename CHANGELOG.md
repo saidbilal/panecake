@@ -4,6 +4,11 @@ What changed in each Panecake release, newest first. After an update the app sho
 the section for the new version in its What's New popup, so each one is written
 for people using the app.
 
+## 0.7.0
+
+- **Paste files.** Copy files or folders in Finder and paste them into a chat or terminal with ⌘V to get their paths. In a chat, Ctrl+V works too. Before, Claude Code received only the file's icon. Image files attach to a Claude chat as images, and screenshots and text paste as before.
+- **Freehand on your phone.** See the Freehand chats open in Panecake from your phone, send messages, answer questions and stop a turn. Open Settings, choose Freehand on your phone, turn it on and scan the code. It needs [Tailscale](https://tailscale.com/download) on both devices, and the Mac has to stay awake with Panecake open. It is off until you turn it on.
+
 ## 0.6.0
 
 - **Codex and Freehand chats.** If you have the `codex` or `freehand` command-line tool installed, buttons at the top of the sidebar switch between Claude, Codex and Freehand chats. Each runs in its own real CLI, and chats from different ones can sit side by side.
